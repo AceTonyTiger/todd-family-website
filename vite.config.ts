@@ -1,7 +1,16 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+// Node typings are not installed in the frontend dependency tree. These imports
+// are used only by Vite's Node-side configuration, never in browser code.
+// @ts-ignore Node runtime module; Vite executes this config in Node.
 import { pathToFileURL } from 'node:url'
+// @ts-ignore Node runtime module; Vite executes this config in Node.
 import path from 'node:path'
+
+declare const process: {
+  env: Record<string, string | undefined>
+  cwd(): string
+}
 
 export default defineConfig(async () => {
   const localArchive = process.env.TODD_LOCAL_ARCHIVE === '1'
