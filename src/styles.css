@@ -517,3 +517,5 @@
 .person-autocomplete-hint{border-top:1px solid #eef1f2;font-size:10px}
 .app-shell{max-width:none}
 @media(max-width:760px){.person-autocomplete{min-width:100%;max-width:none;flex:1 0 100%}.tree-toolbar .person-autocomplete{order:1}.tree-toolbar>p{order:0}.tree-toolbar>label,.tree-toolbar>button{order:2}}
+.family-tree-logo{display:block;object-fit:contain;flex:none}.brand-tree-logo{width:46px;height:48px}.auth-brand-logo{width:50px;height:50px}.auth-status-logo{width:58px;height:58px}.welcome-tree-logo{width:72px;height:72px;margin-bottom:18px;filter:drop-shadow(0 8px 18px #06111d66)}.nav-brand{display:flex;align-items:center;gap:12px;min-height:58px;margin:0 6px 10px;padding:0 10px;color:#fff;font:19px var(--display);white-space:nowrap}.nav-brand-logo{width:38px;height:42px}.nav-brand span{overflow:hidden;text-overflow:ellipsis}.auth-brand strong{font:22px var(--display)}
+@media(max-width:760px){.brand-tree-logo{width:38px;height:40px}.auth-brand-logo{width:46px;height:46px}.welcome-tree-logo{width:64px;height:64px}.nav-brand{min-height:52px;font-size:18px}.nav-brand-logo{width:36px;height:38px}}

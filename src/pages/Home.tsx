@@ -4,6 +4,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { createFamilyMediaPreviewUrlMaps } from '../lib/privateMedia'
 import { publicAssetUrl } from '../lib/publicAssetUrl'
+import { SITE_BRAND_NAME } from '../data/branding'
 import { maritalStatusForPair, type MaritalEventDate, type MaritalStatus } from '../lib/maritalStatus'
 type Props = { onNavigate: (id: string) => void }
 type PreviewPerson = { id: string; given_names: string; surname: string; birth_date: string | null; birth_date_text: string | null; birth_date_precision: string; death_date: string | null; death_date_text: string | null; death_date_precision: string; source_sex?: 'M'|'F'|'U' }
@@ -168,7 +169,7 @@ export function Home({ onNavigate, items = features.filter((feature) => feature.
     return () => { active = false }
   }, [client, membership?.family_id])
   const selectedHero = { ...heroMedia, src: publicAssetUrl(appearance?.hero_image_path || heroMedia.src) }
-  const titleWords = (appearance?.site_title ?? 'The Todd Family').split(' ')
+  const titleWords = (appearance?.site_title ?? SITE_BRAND_NAME).split(' ')
   const titleFirstLine = titleWords.shift() ?? 'The'
   const titleSecondLine = titleWords.join(' ') || 'Family'
   return <div className="home-page">

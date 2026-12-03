@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import { useAuth } from '../auth/AuthProvider'
 import { createFamilyMediaPreviewUrls, downloadFamilyMediaBlob } from '../lib/privateMedia'
 import { localArchiveSyncEnabled } from '../lib/localArchiveSync'
+import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from '../data/branding'
+import { FamilyTreeLogo } from './FamilyTreeLogo'
 
 type WelcomePhoto = { id: string; title: string; url?: string; ratio?: number }
 type FloatingMemory = { token: number; photoId: string; left: number; top: number; size: number; ratioHint: number; duration: number; delay: number; opacity: number; rotation: number; driftX: number; driftY: number }
@@ -233,7 +235,7 @@ export function WelcomeScreen({ mediaIds, music, onEnter }: { mediaIds?: string[
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); enter() }
   }
 
-  return <main className={`family-welcome${leaving ? ' is-leaving' : ''}`} tabIndex={0} aria-label="Click anywhere to enter The Todd Family website" onClick={onScreenClick} onKeyDown={onKeyDown}>
+  return <main className={`family-welcome${leaving ? ' is-leaving' : ''}`} tabIndex={0} aria-label={`Click anywhere to enter ${SITE_BRAND_NAME}`} onClick={onScreenClick} onKeyDown={onKeyDown}>
     <div className="welcome-montage" aria-hidden="true">
       {memories.map((memory) => {
         const photo = photos.find((item) => item.id === memory.photoId)
@@ -265,9 +267,9 @@ export function WelcomeScreen({ mediaIds, music, onEnter }: { mediaIds?: string[
       </button>
     </>}
     <div className="family-welcome-copy" aria-live="off">
-      <span className="welcome-crest" aria-hidden="true">T</span>
-      <h1>The Todd Family</h1>
-      <p className="welcome-subtitle">Our Story, Through the Generations</p>
+      <FamilyTreeLogo className="welcome-tree-logo" />
+      <h1>{SITE_BRAND_NAME}</h1>
+      <p className="welcome-subtitle">{SITE_BRAND_SUBTITLE}</p>
       <p className="welcome-motto">Yesterday's memories. Today's moments. Tomorrow's history.</p>
       <span className="welcome-invitation">Click anywhere to enter</span>
     </div>

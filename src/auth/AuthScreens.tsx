@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useAuth } from './AuthProvider'
+import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from '../data/branding'
+import { FamilyTreeLogo } from '../components/FamilyTreeLogo'
 
 function AuthBrand() {
-  return <div className="auth-brand"><span className="auth-brand-mark">T</span><div><strong>The Todd Family</strong><small>Our Story, Through the Generations</small></div></div>
+  return <div className="auth-brand"><FamilyTreeLogo className="auth-brand-logo" /><div><strong>{SITE_BRAND_NAME}</strong><small>{SITE_BRAND_SUBTITLE}</small></div></div>
 }
 
 export function LoginScreen({ message }: { message?: string }) {
@@ -36,7 +38,7 @@ export function LoginScreen({ message }: { message?: string }) {
       {mode === 'reset' && <button className="auth-inline-link reset-back" onClick={() => { setMode('login'); setNotice(''); setError('') }}>Return to sign in</button>}
       <div className="invite-only-note"><span>◇</span><p>Access is invitation-only. Public account registration is disabled.</p></div>
       <small className="auth-prototype-note">Private access is enforced by Supabase membership and database policies.</small>
-    </div><div className="auth-panel-foot">The Todd Family · Private archive</div></section>
+    </div><div className="auth-panel-foot">{SITE_BRAND_NAME} · Private archive</div></section>
   </main>
 }
 
@@ -123,7 +125,7 @@ export function PasswordFlowScreen({ flow, invitationId }: { flow: 'invite' | 'r
     {error && <p className="auth-alert" role="alert">{error}</p>}
     <form onSubmit={submit}><label htmlFor="new-password">New password</label><input id="new-password" autoComplete="new-password" type="password" minLength={12} required value={password} onChange={(e) => setPassword(e.target.value)} /><label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" autoComplete="new-password" type="password" minLength={12} required value={confirm} onChange={(e) => setConfirm(e.target.value)} /><button className="auth-submit" type="submit" disabled={busy}>{busy ? 'Saving securely…' : 'Save password'} <span>↗</span></button></form>
     {flow === 'invite' && <button className="auth-inline-link reset-back" onClick={() => { window.location.assign(window.location.pathname) }}>Cancel invitation setup</button>}
-  </div><div className="auth-panel-foot">The Todd Family · Private archive</div></section></main>
+  </div><div className="auth-panel-foot">{SITE_BRAND_NAME} · Private archive</div></section></main>
 }
 
 export function MembershipPendingScreen() {

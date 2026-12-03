@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { hasInvitationCallbackCredential } from '../lib/authCallback'
+import { SITE_BRAND_NAME } from '../data/branding'
 
 export type FamilyRole = 'administrator' | 'family_member' | 'read_only'
 export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'revoked'
@@ -46,7 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [secureLinkUserId, setSecureLinkUserId] = useState<string | null>(null)
   const [secureLinkType, setSecureLinkType] = useState<SecureLinkType | null>(null)
   const [membership, setMembership] = useState<Membership | null>(null)
-  const [familyName, setFamilyName] = useState('The Todd Family')
+  const [familyName, setFamilyName] = useState(SITE_BRAND_NAME)
   const [loading, setLoading] = useState(Boolean(supabase))
   const [error, setError] = useState<string | null>(null)
   const currentUserId = useRef<string | undefined>(undefined)

@@ -7,6 +7,8 @@ import { features } from './data/features'
 import { WelcomeScreen } from './components/WelcomeScreen'
 import { ViewAsContext, useViewAs } from './auth/ViewAsContext'
 import type { FamilyRole } from './auth/AuthProvider'
+import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE, brandedSiteTitle } from './data/branding'
+import { FamilyTreeLogo } from './components/FamilyTreeLogo'
 
 const FeaturePage = lazy(() => import('./pages/FeaturePage').then(({ FeaturePage }) => ({ default: FeaturePage })))
 const Administration = lazy(() => import('./admin/Administration').then(({ Administration }) => ({ default: Administration })))
@@ -16,7 +18,7 @@ const FamilyHistory = lazy(() => import('./pages/FamilyHistory').then(({ FamilyH
 const FamilyMap = lazy(() => import('./pages/FamilyMap').then(({ FamilyMap }) => ({ default: FamilyMap })))
 
 type Appearance = { site_title: string; site_subtitle: string; hero_image_path: string; appearance: { welcome_enabled?: boolean; welcome_media_ids?: string[]; welcome_music_enabled?: boolean; welcome_music_media_id?: string; welcome_music_volume?: number } }
-const defaultAppearance: Appearance = { site_title: 'The Todd Family', site_subtitle: 'Our Story, Through the Generations', hero_image_path: '/images/highlands-dawn.jpg', appearance: {} }
+const defaultAppearance: Appearance = { site_title: SITE_BRAND_NAME, site_subtitle: SITE_BRAND_SUBTITLE, hero_image_path: '/images/highlands-dawn.jpg', appearance: {} }
 const knownPages = new Set(['home', 'family-tree', 'family-members', 'family-map', 'family-profile', 'photo-albums', 'home-movies', 'administration', 'family-history', 'remembering', 'family-stories', 'historical-archive', 'family-recipes', 'family-events', 'noticeboard', 'personal-scrapbooks', 'timeline', 'family-statistics', 'time-capsule'])
 function routeFromLocation() {
   const params = new URLSearchParams(window.location.search)
@@ -51,7 +53,7 @@ function AccessDenied() {
 
 function AuthenticatedApplication() {
   const { configured, loading, user, membership } = useAuth()
-  if (loading) return <main className="auth-status-page"><span className="auth-brand-mark">T</span><p>Checking your private family session…</p></main>
+  if (loading) return <main className="auth-status-page"><FamilyTreeLogo className="auth-status-logo" /><p>Checking your private family session…</p></main>
   if (!user) {
     const flow = new URLSearchParams(window.location.search).get('flow')
     const message = !configured ? undefined : flow === 'invite' ? 'We could not validate that invitation link. Open the latest invitation email in this browser or ask an administrator to resend it.' : flow === 'recovery' ? 'Open the password reset link from your email in this browser.' : undefined
@@ -93,6 +95,10 @@ function PrivateFamilyLayout() {
   const [settingsError, setSettingsError] = useState(false)
   const [showWelcome, setShowWelcome] = useState(false)
   const welcomeSessionKey = `todd-family-welcome:${membership?.family_id ?? ''}:${user?.id ?? ''}`
+
+  useEffect(() => {
+    document.title = `${brandedSiteTitle(appearance.site_title)} — ${appearance.site_subtitle || SITE_BRAND_SUBTITLE}`
+  }, [appearance.site_title, appearance.site_subtitle])
 
   useEffect(() => {
     try { window.localStorage.setItem('todd-family-sidebar-expanded', String(sidebarExpanded)) } catch { /* The sidebar remains controllable for the current session. */ }
@@ -144,7 +150,7 @@ function PrivateFamilyLayout() {
     ]).then(([settingsResult, featuresResult]) => {
       if (cancelled) return
       if (settingsResult.error || featuresResult.error) { setSettingsError(true); setSettingsReady(true); return }
-      if (settingsResult.data) setAppearance({ ...settingsResult.data, appearance: settingsResult.data.appearance ?? {} } as Appearance)
+      if (settingsResult.data) setAppearance({ ...settingsResult.data, site_title: brandedSiteTitle(settingsResult.data.site_title), appearance: settingsResult.data.appearance ?? {} } as Appearance)
       const mapped = Object.fromEntries((featuresResult.data ?? []).map((entry) => [entry.feature_key, entry.enabled])) as Record<string, boolean>
       setFeatureSettings((currentSettings) => ({ ...currentSettings, ...mapped }))
       setSettingsReady(true)
@@ -198,7 +204,7 @@ function PrivateFamilyLayout() {
     {previewRole && <div className="view-as-banner" role="status"><span>Previewing as <strong>{previewRole === 'administrator' ? 'Administrator' : previewRole === 'family_member' ? 'Family member' : 'Read-only viewer'}</strong></span><button type="button" onClick={() => setPreviewRole(null)}>Return to Administrator</button></div>}
     <header className="site-header">
       <button type="button" className="sidebar-toggle" aria-label={smallViewport ? (mobileSidebarOpen ? 'Close navigation menu' : 'Open navigation menu') : (sidebarExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar')} aria-expanded={smallViewport ? mobileSidebarOpen : sidebarExpanded} aria-controls="site-nav" onClick={() => { if (smallViewport) setMobileSidebarOpen((open) => !open); else setSidebarExpanded((expanded) => !expanded) }}><span aria-hidden="true">☰</span></button>
-      <button className="brand" onClick={() => navigate('home')} aria-label={`${appearance.site_title} home`}><span className="brand-mark" aria-hidden="true"><span>T</span></span><span className="brand-text"><strong>{appearance.site_title || familyName}</strong><small>{appearance.site_subtitle}</small></span></button>
+      <button className="brand" onClick={() => navigate('home')} aria-label={`${brandedSiteTitle(appearance.site_title || familyName)} home`}><FamilyTreeLogo className="brand-tree-logo" /><span className="brand-text"><strong>{brandedSiteTitle(appearance.site_title || familyName)}</strong><small>{appearance.site_subtitle || SITE_BRAND_SUBTITLE}</small></span></button>
       <div className="header-actions">{actualRole === 'administrator' && <label className="view-as-select">View as<select aria-label="View website as" value={previewRole ?? 'administrator'} onChange={(event) => setPreviewRole(event.target.value === 'administrator' ? 'administrator' : event.target.value as FamilyRole)}><option value="administrator">Administrator</option><option value="family_member">Family member</option><option value="read_only">Read-only viewer</option></select></label>}<span className="prototype-pill"><span />{effectiveRole.replaceAll('_', ' ')}</span><span className="account-email">{user?.email}</span><button className="logout-button" onClick={signOutAndResetWelcome}>Sign out</button></div>
     </header>
     <div className="site-layout">

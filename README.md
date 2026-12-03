@@ -1,6 +1,6 @@
-# Todd Family Website
+# Our Family Heritage
 
-A private, invitation-only family archive interface. The frontend is a static React and TypeScript app. Family records and private media are served by Supabase only after authentication and membership checks; they are not stored in this repository or in the Pages build.
+A private, invitation-only family archive interface. The family-facing address is https://tinyurl.com/OurFamilyGenerations and redirects to the existing GitHub Pages site at https://acetonytiger.github.io/todd-family-website/. The frontend is a static React and TypeScript app. Family records and private media are served by Supabase only after authentication and membership checks; they are not stored in this repository or in the Pages build.
 
 GitHub Pages is public hosting. Unauthenticated visitors see the sign-in screen. Database row-level security and private Storage policies enforce access independently of the interface.
 

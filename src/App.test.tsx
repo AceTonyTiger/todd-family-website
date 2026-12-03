@@ -11,7 +11,7 @@ const membership = (role: Membership['role'], status: Membership['status'] = 'ac
 function authValue(overrides: Partial<AuthContextValue> = {}): AuthContextValue {
   return {
     client: null, configured: false, loading: false, user: null, secureLinkUserId: null, secureLinkType: null, membership: null,
-    familyName: 'The Todd Family', error: null,
+    familyName: 'Our Family Heritage', error: null,
     signIn: vi.fn(async () => null), signOut: vi.fn(async () => undefined),
     requestPasswordReset: vi.fn(async () => null), updatePassword: vi.fn(async () => null),
     acceptInvitation: vi.fn(async () => null), refreshMembership: vi.fn(async () => undefined),
