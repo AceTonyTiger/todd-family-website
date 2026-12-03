@@ -1,0 +1,61 @@
+0 HEAD
+1 SOUR TODD_PHASE2_SYNTHETIC_FIXTURE
+2 NAME Todd Family Website test fixture (fictional)
+1 GEDC
+2 VERS 5.5.1
+2 FORM LINEAGE-LINKED
+1 CHAR UTF-8
+1 NOTE Entire file is synthetic test data. No real family information.
+0 @I1@ INDI
+1 NAME Alex /Example/
+1 SEX M
+1 BIRT
+2 DATE ABT 1900
+2 PLAC Example Village, Example County
+1 OCCU Schoolteacher
+1 FAMS @F1@
+1 SOUR @S1@
+0 @I2@ INDI
+1 NAME Morgan /Sample/
+1 SEX F
+1 BIRT
+2 DATE 1903
+2 PLAC Sample Town, Example County
+1 FAMS @F1@
+1 FAMS @F2@
+0 @I3@ INDI
+1 NAME Jamie /Example/
+1 BIRT
+2 DATE BEF 1930
+1 FAMC @F1@
+1 NOTE Synthetic child record; parent information is intentionally incomplete.
+0 @I4@ INDI
+1 NAME Rowan /Fiction/
+1 BIRT
+2 DATE 1935
+1 FAMS @F2@
+0 @I5@ INDI
+1 NAME Taylor /Unknown/
+1 NOTE Intentionally has no family links to exercise unknown-parent handling.
+0 @F1@ FAM
+1 HUSB @I1@
+1 WIFE @I2@
+1 CHIL @I3@
+1 MARR
+2 DATE 1925
+2 PLAC Sample Hall, Example County
+0 @F2@ FAM
+1 HUSB @I4@
+1 WIFE @I2@
+1 MARR
+2 DATE 1932
+1 NOTE Synthetic second marriage; used to exercise multiple spouse groups.
+0 @S1@ SOUR
+1 TITL Fictional parish register test citation
+1 AUTH Test fixture author
+0 @N1@ NOTE Fictional note for parser validation only.
+0 @OB1@ OBJE
+1 FILE synthetic-placeholder-image.jpg
+2 FORM jpg
+1 TITL Synthetic media reference; file is not included.
+0 TRLR
