@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
+import { hasInvitationCallbackCredential } from '../lib/authCallback'
 
 export type FamilyRole = 'administrator' | 'family_member' | 'read_only'
 export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'revoked'
@@ -34,6 +35,8 @@ function hasAuthCallbackCredential() {
 }
 
 let authCallbackCredentialPending = hasAuthCallbackCredential()
+const invitationCallbackCredentialPending = typeof window !== 'undefined'
+  && hasInvitationCallbackCredential(window.location.href)
 function currentAuthCallbackFlow(): SecureLinkType | null {
   return typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('flow') as SecureLinkType | null
 }
@@ -102,7 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setSecureLinkUserId(session.user.id)
           setSecureLinkType('recovery')
         } else if (event === 'SIGNED_IN') {
-          if (authCallbackCredentialPending && currentAuthCallbackFlow() === 'invite') {
+          if (authCallbackCredentialPending && invitationCallbackCredentialPending && currentAuthCallbackFlow() === 'invite') {
             setSecureLinkUserId(session.user.id)
             setSecureLinkType('invite')
           }
