@@ -39,6 +39,12 @@ jobs:
         run: |
           test -n "$VITE_SUPABASE_URL" || { echo 'Missing repository variable VITE_SUPABASE_URL'; exit 1; }
           test -n "$VITE_SUPABASE_PUBLISHABLE_KEY" || { echo 'Missing repository variable VITE_SUPABASE_PUBLISHABLE_KEY'; exit 1; }
+      - name: Verify local-only source files are not tracked
+        run: |
+          if git ls-files | grep -E '^(scripts/|docs/|AGENTS\.md$|supabase/config\.toml$|\.env\.local)'; then
+            echo 'The public repository includes a local-only script, document, or configuration file.'
+            exit 1
+          fi
       - name: Build static frontend
         env:
           GITHUB_PAGES: 'true'
