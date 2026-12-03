@@ -12,7 +12,7 @@ Configure these repository settings before enabling deployment:
 
 - Variable `VITE_SUPABASE_URL`: the hosted Supabase project URL.
 - Variable `VITE_SUPABASE_PUBLISHABLE_KEY`: the browser-safe publishable key. Never use a service-role or secret key here.
-- Secret `GEOAPIFY_API_KEY`: a browser key restricted to the final Pages origin.
+- Optional secret `GEOAPIFY_API_KEY`: a browser key restricted to the final Pages origin. The site can deploy without it, but map address autocomplete stays disabled until the key is added.
 
 Set `GITHUB_PAGES=true` for the build. Vite derives the repository path from GitHub Actions' `GITHUB_REPOSITORY` value. Do not commit `.env` files, archive exports, database dumps, backups, private media, or personal records.
 
