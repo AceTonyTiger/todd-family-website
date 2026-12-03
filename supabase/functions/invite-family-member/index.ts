@@ -29,8 +29,14 @@ export async function inviteFamilyMemberHandler(request: Request): Promise<Respo
     ? await client.from('family_memberships').select('status').eq('family_id', familyId).eq('user_id', existingUserId).maybeSingle()
     : { data: null, error: null }
   if (membershipError) return jsonResponse({ error: 'Unable to check membership status.' }, 500, cors)
-  if (existingMembership?.status === 'active' || existingMembership?.status === 'invited') {
-    return jsonResponse({ error: 'This address already has an active or pending family membership.' }, 409, cors)
+  if (existingMembership?.status === 'active') {
+    return jsonResponse({ error: 'This address already has active family access.' }, 409, cors)
+  }
+  if (existingMembership?.status === 'invited') {
+    return jsonResponse({ error: 'This address already has a pending invitation. Use Resend fresh link in Invitation history.' }, 409, cors)
+  }
+  if (existingMembership?.status === 'suspended' || existingMembership?.status === 'revoked') {
+    return jsonResponse({ error: 'This address already has a suspended or revoked account. Restore it from Family memberships; a second account will not be created.' }, 409, cors)
   }
 
   let authUserId = existingUserId
@@ -54,7 +60,17 @@ export async function inviteFamilyMemberHandler(request: Request): Promise<Respo
     redirectUrl.searchParams.set('invitation_id', invitationId)
     const { data, error } = await client.auth.admin.inviteUserByEmail(email, { redirectTo: redirectUrl.toString() })
     if (error || !data.user) {
-      return jsonResponse({ error: 'Supabase could not issue an invitation. The address may already have an Auth account.' }, 409, cors)
+      const lower = (error?.message ?? '').toLowerCase()
+      const message = lower.includes('smtp') || lower.includes('email') || lower.includes('mail')
+        ? 'Supabase could not deliver the invitation email. Check the saved SMTP configuration and recipient address, then retry.'
+        : lower.includes('rate') || lower.includes('frequency') || lower.includes('too many')
+          ? 'Supabase is temporarily limiting invitation emails. Wait before retrying.'
+          : lower.includes('redirect')
+            ? 'Supabase rejected the invitation redirect. Check the production redirect allowlist.'
+            : lower.includes('already registered') || lower.includes('email_exists')
+              ? 'This address already has a Supabase Auth account. No duplicate was created; use the existing account or restore its family membership.'
+              : 'Supabase could not issue the invitation email. No new family membership was activated; check Supabase Auth email logs before retrying.'
+      return jsonResponse({ error: message }, error?.status === 429 ? 429 : 502, cors)
     }
     authUserId = data.user.id
     emailSent = true

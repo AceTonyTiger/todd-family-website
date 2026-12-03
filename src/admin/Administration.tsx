@@ -173,17 +173,47 @@ export function Administration({
     setBusy(true); setError(''); setSuccess('')
     const { data, error: e } = await client.functions.invoke('invite-family-member', { body: { family_id: familyId, email: inviteForm.email.trim(), role: inviteForm.role } })
     setBusy(false)
-    if (e || data?.error) setError(data?.error ?? 'Invitation service is not available. Confirm the Edge Function has been configured and deployed.')
+    if (e || data?.error) setError(await accessErrorMessage(e, data?.error, 'Invitation service is not available. Confirm the Edge Function has been deployed.'))
     else { setSuccess(data?.message ?? 'Invitation recorded.'); setInviteForm({ email: '', role: 'family_member' }); await loadPanel() }
   }
 
-  async function revokeUser(membershipId: string) {
-    if (!client || !familyId || !window.confirm('Revoke this person’s access to the family archive?')) return
+  async function accessErrorMessage(error: unknown, serverMessage: string | undefined, fallback: string) {
+    if (serverMessage) return serverMessage
+    if (error && typeof error === 'object' && 'context' in error && error.context instanceof Response) {
+      try {
+        const body = await error.context.clone().json() as { error?: string }
+        if (body.error) return body.error
+      } catch { /* Keep the visible fallback if the function returned no JSON body. */ }
+    }
+    if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return `${fallback} ${error.message}`
+    return fallback
+  }
+
+  async function manageAccess(body: Record<string, string>, fallback: string) {
+    if (!client || !familyId) return
     setBusy(true); setError(''); setSuccess('')
-    const { data, error: e } = await client.functions.invoke('revoke-family-membership', { body: { family_id: familyId, membership_id: membershipId } })
+    const { data, error: e } = await client.functions.invoke('manage-family-access', { body: { family_id: familyId, ...body } })
     setBusy(false)
-    if (e || data?.error) setError(data?.error ?? 'Access could not be revoked. Check the server-side function.')
-    else { setSuccess('Family access revoked. Database and storage policies will deny further requests.'); await loadPanel() }
+    if (e || data?.error) setError(await accessErrorMessage(e, data?.error, fallback))
+    else { setSuccess(data?.message ?? 'Family access updated.'); await loadPanel() }
+  }
+
+  async function revokeUser(membershipId: string) {
+    if (!window.confirm('Revoke this person’s access to the family archive?')) return
+    await manageAccess({ action: 'revoke_membership', membership_id: membershipId }, 'Access could not be revoked.')
+  }
+
+  async function resendInvitation(invitationId: string) {
+    await manageAccess({ action: 'resend_invitation', invitation_id: invitationId }, 'The invitation could not be resent.')
+  }
+
+  async function revokeInvitation(invitationId: string) {
+    if (!window.confirm('Revoke this pending invitation? Its acceptance link will no longer grant family access.')) return
+    await manageAccess({ action: 'revoke_invitation', invitation_id: invitationId }, 'The pending invitation could not be revoked.')
+  }
+
+  async function updateMembership(row: AccessRow, role: string, status: string) {
+    await manageAccess({ action: 'update_membership', membership_id: row.id, role, status }, 'The membership change could not be saved.')
   }
 
   async function saveAppearance(event: FormEvent) {
@@ -306,7 +336,42 @@ export function Administration({
 
         {panel === 'review' && <FamilyRecordReview onReviewPerson={onReviewPerson} />}
 
-        {panel === 'users' && <div className="admin-stack"><form className="admin-form" onSubmit={inviteUser}><h3>Invite a family account</h3><p className="admin-hint">New accounts are invited by the protected Edge Function. Public self-registration remains disabled.</p><div className="admin-form-row"><label>Email address<input required type="email" value={inviteForm.email} onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} /></label><label>Role<select value={inviteForm.role} onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value })}><option value="family_member">Family member</option><option value="read_only">Read only</option><option value="administrator">Administrator</option></select></label></div><button className="admin-primary" disabled={busy}>{busy ? 'Sending…' : 'Create invitation'}</button></form><div className="admin-list"><h3>Family memberships</h3>{users.length ? users.map((row) => <article key={row.id}><span className="record-monogram">{(row.display_name || row.email || '?').slice(0, 1).toUpperCase()}</span><div><strong>{row.display_name || row.email || 'Invited account'}</strong><small>{row.email} · {row.role.replaceAll('_', ' ')} · {row.status}</small></div>{row.status === 'active' && row.user_id !== user?.id && <button className="admin-danger-link" disabled={busy} onClick={() => void revokeUser(row.id)}>Revoke</button>}</article>) : <p className="admin-empty">No family memberships found.</p>}</div><div className="admin-list"><h3>Invitation history</h3>{invites.length ? invites.map((invite) => <article key={invite.id}><span className={`status-dot status-${invite.status}`} /><div><strong>{invite.email}</strong><small>{invite.role.replaceAll('_', ' ')} · {invite.status} · expires {new Date(invite.expires_at).toLocaleDateString()}</small></div></article>) : <p className="admin-empty">No invitations recorded yet.</p>}</div></div>}
+        {panel === 'users' && <div className="admin-stack">
+          <form className="admin-form" onSubmit={inviteUser}>
+            <h3>Invite a family account</h3>
+            <p className="admin-hint">Invitations are sent by Supabase Auth. Public self-registration remains disabled. Existing accounts are never duplicated.</p>
+            <div className="admin-form-row">
+              <label>Email address<input required type="email" value={inviteForm.email} onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })} /></label>
+              <label>Role<select value={inviteForm.role} onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value })}><option value="family_member">Family member</option><option value="read_only">Read only</option><option value="administrator">Administrator</option></select></label>
+            </div>
+            <button className="admin-primary" disabled={busy}>{busy ? 'Sending…' : 'Create invitation'}</button>
+          </form>
+          <div className="admin-list"><h3>Family memberships</h3>
+            {users.length ? users.map((row) => <article key={row.id}>
+              <span className="record-monogram">{(row.display_name || row.email || '?').slice(0, 1).toUpperCase()}</span>
+              <div><strong>{row.display_name || row.email || 'Invited account'}</strong><small>{row.email} · {row.role.replaceAll('_', ' ')} · {row.status}</small></div>
+              {row.user_id !== user?.id && row.status !== 'invited' && <div className="membership-actions">
+                <label className="sr-only" htmlFor={`membership-role-${row.id}`}>Role for {row.email ?? 'family account'}</label>
+                <select id={`membership-role-${row.id}`} aria-label={`Role for ${row.email ?? 'family account'}`} value={row.role} disabled={busy} onChange={(event) => void updateMembership(row, event.target.value, row.status === 'revoked' ? 'active' : row.status)}>
+                  <option value="family_member">Family member</option><option value="read_only">Read only</option><option value="administrator">Administrator</option>
+                </select>
+                {row.status === 'active' && <button className="admin-danger-link" disabled={busy} onClick={() => void updateMembership(row, row.role, 'suspended')}>Suspend</button>}
+                {(row.status === 'suspended' || row.status === 'revoked') && <button className="admin-danger-link membership-restore" disabled={busy} onClick={() => void updateMembership(row, row.role, 'active')}>Restore</button>}
+                {row.status === 'active' && <button className="admin-danger-link" disabled={busy} onClick={() => void revokeUser(row.id)}>Revoke</button>}
+              </div>}
+            </article>) : <p className="admin-empty">No family memberships found.</p>}
+          </div>
+          <div className="admin-list"><h3>Invitation history</h3>
+            {invites.length ? invites.map((invite) => <article key={invite.id}>
+              <span className={`status-dot status-${invite.status}`} />
+              <div><strong>{invite.email}</strong><small>{invite.role.replaceAll('_', ' ')} · {invite.status} · expires {new Date(invite.expires_at).toLocaleDateString()}</small></div>
+              {invite.status === 'pending' && <div className="membership-actions">
+                <button className="admin-danger-link membership-restore" disabled={busy} onClick={() => void resendInvitation(invite.id)}>Resend fresh link</button>
+                <button className="admin-danger-link" disabled={busy} onClick={() => void revokeInvitation(invite.id)}>Revoke invite</button>
+              </div>}
+            </article>) : <p className="admin-empty">No invitations recorded yet.</p>}
+          </div>
+        </div>}
 
         {panel === 'features' && <div className="feature-settings-list">{featureRows.map((item) => <label key={item.id} className="feature-setting"><span><strong>{item.label}</strong><small>{item.description}</small></span><input type="checkbox" checked={featureSettings[item.id] ?? item.enabled} onChange={(e) => void toggleFeature(item.id, e.target.checked)} /><span className="switch-label">{(featureSettings[item.id] ?? item.enabled) ? 'Enabled' : 'Disabled'}</span></label>)}</div>}
 
