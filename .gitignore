@@ -23,6 +23,7 @@ AGENTS.md
 supabase/config.toml
 supabase/.temp/
 supabase/.branches/
+scripts/
 scripts/complete-local-family-tree-relationships.mjs
 scripts/complete-local-todd-marriages.mjs
 scripts/dev-hosted-test-site.mjs
