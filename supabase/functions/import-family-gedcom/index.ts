@@ -1,4 +1,4 @@
-import { corsFor, isVerifiedAdmin, jsonResponse, requireAdministrator } from '../_shared/security.ts'
+import { corsFor, getPublishableApiKey, isVerifiedAdmin, jsonResponse, requireAdministrator } from '../_shared/security.ts'
 import { parseGedcom, type GedcomPerson } from '../../../src/lib/gedcom.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -339,6 +339,7 @@ export async function importFamilyGedcomHandler(request: Request): Promise<Respo
   const familyId = String(body.family_id ?? '')
   const verified = await requireAdministrator(request, familyId)
   if (!isVerifiedAdmin(verified)) return verified
+  if (body.diagnostic === true) return jsonResponse({ diagnostic: true, authenticated: true }, 200, verified.cors)
   const action = body.action
 
   if (action === 'commit') {
@@ -489,7 +490,8 @@ export async function importFamilyGedcomHandler(request: Request): Promise<Respo
 
 function createClientForCaller(request: Request) {
   const url = Deno.env.get('SUPABASE_URL')!
-  const publishable = Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')!
+  const publishable = getPublishableApiKey()
+  if (!publishable) throw new Error('Supabase publishable key is unavailable.')
   return createClient(url, publishable, { global: { headers: { Authorization: request.headers.get('authorization')! } }, auth: { persistSession: false, autoRefreshToken: false } })
 }
 

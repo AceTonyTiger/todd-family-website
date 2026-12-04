@@ -19,15 +19,43 @@ export function jsonResponse(body: unknown, status: number, cors: HeadersInit): 
 
 export type VerifiedAdmin = { user: User; client: SupabaseClient; familyId: string; cors: HeadersInit }
 
+const PRIVILEGED_API_KEY_NAME = 'family_edge_runtime'
+const PUBLISHABLE_API_KEY_NAME = 'default'
+
+export function getPublishableApiKey(): string | null {
+  try {
+    const keys = JSON.parse(Deno.env.get('SUPABASE_PUBLISHABLE_KEYS') ?? '{}') as Record<string, unknown>
+    const key = keys[PUBLISHABLE_API_KEY_NAME]
+    if (typeof key === 'string' && key.startsWith('sb_publishable_')) return key
+  } catch {
+    // Continue to the local-development compatibility variables below.
+  }
+  const localKey = Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')
+  return localKey || null
+}
+
+export function getPrivilegedApiKey(): string | null {
+  // Use only the dedicated, rotatable secret API key. Never fall back to a
+  // legacy service-role JWT, even during deployment transitions.
+  try {
+    const keys = JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') ?? '{}') as Record<string, unknown>
+    const key = keys[PRIVILEGED_API_KEY_NAME]
+    if (typeof key === 'string' && key.startsWith('sb_secret_')) return key
+  } catch {
+    // Treat malformed runtime configuration as unavailable.
+  }
+  return null
+}
+
 export async function requireAdministrator(request: Request, familyId: string): Promise<VerifiedAdmin | Response> {
   const cors = corsFor(request)
   if (!cors) return new Response('Origin is not allowed', { status: 403 })
   const authorization = request.headers.get('authorization')
   const url = Deno.env.get('SUPABASE_URL')
-  const publishable = Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')
-  const serviceRole = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  const publishable = getPublishableApiKey()
+  const privilegedApiKey = getPrivilegedApiKey()
   if (!authorization) return jsonResponse({ error: 'Authentication required.' }, 401, cors)
-  if (!url || !publishable || !serviceRole) return jsonResponse({ error: 'Server configuration incomplete.' }, 500, cors)
+  if (!url || !publishable || !privilegedApiKey) return jsonResponse({ error: 'Server configuration incomplete.' }, 500, cors)
 
   const caller = createClient(url, publishable, {
     global: { headers: { Authorization: authorization } },
@@ -36,7 +64,7 @@ export async function requireAdministrator(request: Request, familyId: string): 
   const { data: { user }, error: userError } = await caller.auth.getUser()
   if (userError || !user) return jsonResponse({ error: 'Authentication required.' }, 401, cors)
 
-  const client = createClient(url, serviceRole, { auth: { persistSession: false, autoRefreshToken: false } })
+  const client = createClient(url, privilegedApiKey, { auth: { persistSession: false, autoRefreshToken: false } })
   const { data: membership, error } = await client.from('family_memberships')
     .select('role,status').eq('family_id', familyId).eq('user_id', user.id).maybeSingle()
   if (error) return jsonResponse({ error: 'Unable to verify administrator access.' }, 500, cors)

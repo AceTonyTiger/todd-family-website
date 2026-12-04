@@ -6,12 +6,18 @@ export async function inviteFamilyMemberHandler(request: Request): Promise<Respo
   if (!cors) return new Response('Origin is not allowed', { status: 403 })
   if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405, cors)
 
-  let body: { family_id?: string; email?: string; role?: string }
+  let body: { family_id?: string; email?: string; role?: string; diagnostic?: boolean }
   try { body = await request.json() } catch { return jsonResponse({ error: 'Invalid request body.' }, 400, cors) }
   const familyId = body.family_id ?? ''
   const email = (body.email ?? '').trim().toLowerCase()
   const role = body.role ?? 'family_member'
-  if (!/^[0-9a-f-]{36}$/i.test(familyId) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !['administrator', 'family_member', 'read_only'].includes(role)) {
+  if (!/^[0-9a-f-]{36}$/i.test(familyId)) return jsonResponse({ error: 'A valid family ID is required.' }, 400, cors)
+  if (body.diagnostic === true) {
+    const verified = await requireAdministrator(request, familyId)
+    if (!isVerifiedAdmin(verified)) return verified
+    return jsonResponse({ diagnostic: true, authenticated: true }, 200, verified.cors)
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !['administrator', 'family_member', 'read_only'].includes(role)) {
     return jsonResponse({ error: 'Provide a valid family, email, and role.' }, 400, cors)
   }
 

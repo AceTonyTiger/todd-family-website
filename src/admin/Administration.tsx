@@ -13,6 +13,11 @@ type Appearance = { site_title: string; site_subtitle: string; hero_image_path: 
 type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; sensitivity: string; moderation_status: string }
 type AccessRow = { id: string; user_id: string; role: string; status: string; created_at: string; email?: string; display_name?: string }
 type WelcomePhoto = { id: string; title: string; url: string }
+type SecurityDiagnosticRow = { name: string; status: 'PASS' | 'FAIL'; detail: string; httpStatus?: number }
+const securityDiagnosticFunctions = [
+  'invite-family-member', 'manage-family-access', 'revoke-family-membership',
+  'import-family-gedcom', 'create-family-media-url',
+] as const
 
 const panels: { id: Panel; label: string; icon: string; state: 'working' | 'placeholder' }[] = [
   { id: 'overview', label: 'Overview', icon: '▦', state: 'working' },
@@ -64,8 +69,11 @@ export function Administration({
   const welcomePhotoRowsRef = useRef<WelcomePhoto[]>([])
   const welcomePhotoIdsRef = useRef<string[]>([])
   const [syncBusy, setSyncBusy] = useState(false)
+  const [securityDiagnosticBusy, setSecurityDiagnosticBusy] = useState(false)
+  const [securityDiagnosticResults, setSecurityDiagnosticResults] = useState<SecurityDiagnosticRow[] | null>(null)
 
   const familyId = membership?.family_id
+  const canRunSecurityDiagnostic = membership?.role === 'administrator' && membership.status === 'active'
   useEffect(() => setAppearanceForm(appearance), [appearance])
   useEffect(() => () => { if (welcomeMusicPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(welcomeMusicPreviewUrl) }, [welcomeMusicPreviewUrl])
 
@@ -320,13 +328,54 @@ export function Administration({
     finally { setSyncBusy(false) }
   }
 
+  async function runSecurityDiagnostic() {
+    if (!client || !familyId || !canRunSecurityDiagnostic || securityDiagnosticBusy) return
+    setSecurityDiagnosticBusy(true)
+    setSecurityDiagnosticResults(null)
+    const dummyId = '00000000-0000-4000-8000-000000000000'
+    const rows = await Promise.all(securityDiagnosticFunctions.map(async (name): Promise<SecurityDiagnosticRow> => {
+      const body = { family_id: familyId, diagnostic: true, ...(name === 'create-family-media-url' ? { media_id: dummyId } : {}), ...(name === 'revoke-family-membership' ? { membership_id: dummyId } : {}) }
+      try {
+        const { data, error: invokeError } = await client.functions.invoke(name, { body })
+        if (!invokeError && data?.diagnostic === true && data?.authenticated === true) {
+          return { name, status: 'PASS', detail: name === 'create-family-media-url' ? 'Authenticated session and active membership verified; privileged key lookup succeeded.' : 'Authenticated administrator and privileged key lookup succeeded.', httpStatus: 200 }
+        }
+
+        const context = invokeError && typeof invokeError === 'object' && 'context' in invokeError ? invokeError.context : null
+        let httpStatus: number | undefined
+        let detail = invokeError?.message || 'The function returned an unexpected diagnostic response.'
+        if (context instanceof Response) {
+          httpStatus = context.status
+          try {
+            const payload = await context.clone().json() as { error?: unknown }
+            if (typeof payload?.error === 'string') detail = payload.error.slice(0, 300)
+          } catch {
+            detail = context.statusText || detail
+          }
+        }
+        if (httpStatus === 401) detail = 'The site session was not accepted by Supabase Auth. Refresh your sign-in and retry.'
+        else if (httpStatus === 403) detail = detail || 'The active administrator membership check was denied.'
+        else if (httpStatus === 500 && !detail) detail = 'The function could not verify its runtime key or membership lookup.'
+        return { name, status: 'FAIL', detail, httpStatus }
+      } catch (cause) {
+        return { name, status: 'FAIL', detail: cause instanceof Error ? cause.message : 'The function request failed before a response was received.' }
+      }
+    }))
+    setSecurityDiagnosticResults(rows)
+    setSecurityDiagnosticBusy(false)
+  }
+
   return <section className="admin-page" aria-labelledby="admin-title">
     <div className="admin-heading"><div><p className="eyebrow">Private archive controls</p><h1 id="admin-title">Administration</h1><p>Manage records and access for this family archive.</p></div><div className="admin-heading-actions">{localArchiveSyncEnabled() && <button type="button" className="admin-primary" onClick={() => void syncArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing archive…' : 'Sync Family Archive'}</button>}<span className="admin-role-pill">Administrator</span></div></div>
     {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
     <div className="admin-layout"><nav className="admin-nav" aria-label="Administration sections">{panels.map((item) => <button key={item.id} className={panel === item.id ? 'active' : ''} onClick={() => setPanel(item.id)}><span>{item.icon}</span>{item.label}<small>{item.state === 'working' ? 'Available' : 'Planned'}</small></button>)}</nav>
       <div className="admin-content"><div className="admin-panel-title"><div><p className="eyebrow">{panels.find((item) => item.id === panel)?.state === 'working' ? 'Available now' : 'Future phase'}</p><h2>{panels.find((item) => item.id === panel)?.label}</h2></div></div>
         {error && <p className="admin-error" role="alert">{error}</p>}{success && <p className="admin-success" role="status">{success}</p>}
-        {panel === 'overview' && <div className="admin-overview"><div className="admin-stat"><strong>{overview.members}</strong><span>Archive people</span></div><div className="admin-stat"><strong>{overview.users}</strong><span>Auth memberships</span></div><div className="admin-stat"><strong>{overview.pending}</strong><span>Invitation records</span></div><div className="admin-stat"><strong>{overview.events}</strong><span>Life events</span></div><div className="admin-callout"><strong>Security status</strong><p>Access is protected by Auth, active membership checks, database row policies, and a private storage bucket. The public site shows the sign-in screen only.</p></div></div>}
+        {panel === 'overview' && <div className="admin-overview"><div className="admin-stat"><strong>{overview.members}</strong><span>Archive people</span></div><div className="admin-stat"><strong>{overview.users}</strong><span>Auth memberships</span></div><div className="admin-stat"><strong>{overview.pending}</strong><span>Invitation records</span></div><div className="admin-stat"><strong>{overview.events}</strong><span>Life events</span></div><div className="admin-callout"><strong>Security status</strong><p>Access is protected by Auth, active membership checks, database row policies, and a private storage bucket. The public site shows the sign-in screen only.</p></div>
+          {canRunSecurityDiagnostic && <section className="admin-callout security-diagnostic" aria-labelledby="security-diagnostic-title"><strong id="security-diagnostic-title">Staged security rotation</strong><p>Check the signed-in session and runtime key access for all five Edge Functions. This diagnostic performs no invitations, imports, media signing, or record changes.</p><button type="button" className="admin-primary" onClick={() => void runSecurityDiagnostic()} disabled={securityDiagnosticBusy || !client}>{securityDiagnosticBusy ? 'Checking Edge Functions…' : 'Run Security Diagnostic'}</button>
+            {securityDiagnosticResults && <div className="security-diagnostic-results" aria-live="polite"><h3>Function checks</h3><ul>{securityDiagnosticResults.map((row) => <li key={row.name} data-status={row.status.toLowerCase()}><div><strong>{row.name}</strong><span>{row.status}{row.httpStatus ? ` · HTTP ${row.httpStatus}` : ''}</span></div><p>{row.detail}</p></li>)}</ul></div>}
+          </section>}
+        </div>}
 
         {panel === 'history' && <FamilyHistory editorOnly onPersonSelect={(id) => onReviewPerson?.(id)} />}
 

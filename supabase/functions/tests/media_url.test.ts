@@ -19,9 +19,11 @@ function request(body: unknown, authorization = 'Bearer synthetic-user-token') {
 }
 
 Deno.test('media URL Edge Function enforces identity, membership, RLS metadata and a maximum 60-second expiry', async () => {
-  const envKeys = ['APP_ORIGINS', 'APP_PUBLIC_SUPABASE_URL', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY']
+  const envKeys = ['APP_ORIGINS', 'APP_PUBLIC_SUPABASE_URL', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_PUBLISHABLE_KEYS', 'SUPABASE_SECRET_KEYS']
   const previousEnv = new Map(envKeys.map((key) => [key, Deno.env.get(key)]))
   const originalFetch = globalThis.fetch
+  const expectedPrivilegedKey = 'sb_secret_synthetic-family_edge_runtime'
+  const observedPrivilegedKeys: string[] = []
   let membershipStatus = 'active'
   let visibleMedia = true
   let externalOnlyMedia = false
@@ -31,12 +33,19 @@ Deno.test('media URL Edge Function enforces identity, membership, RLS metadata a
   Deno.env.set('APP_PUBLIC_SUPABASE_URL', 'http://127.0.0.1:55331')
   Deno.env.set('SUPABASE_URL', 'http://127.0.0.1:54321')
   Deno.env.set('SUPABASE_PUBLISHABLE_KEY', 'synthetic-publishable-key')
-  Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-service-role-key')
+  Deno.env.set('SUPABASE_PUBLISHABLE_KEYS', JSON.stringify({ default: 'sb_publishable_synthetic_test' }))
+  Deno.env.set('SUPABASE_SECRET_KEYS', JSON.stringify({ 'family_edge_runtime': expectedPrivilegedKey }))
 
   globalThis.fetch = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
-    if (url.pathname === '/auth/v1/user') return json({ id: userId, aud: 'authenticated', role: 'authenticated', email: 'member@example.invalid' })
+    if (url.pathname === '/rest/v1/family_memberships' || url.pathname.startsWith('/storage/v1/object/sign/')) {
+      observedPrivilegedKeys.push(new Headers(init?.headers).get('apikey') ?? '')
+    }
+    if (url.pathname === '/auth/v1/user') {
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer synthetic-user-token') return json({ message: 'Invalid token' }, 401)
+      return json({ id: userId, aud: 'authenticated', role: 'authenticated', email: 'member@example.invalid' })
+    }
     if (url.pathname === '/rest/v1/family_memberships') return json({ status: membershipStatus })
     if (url.pathname === '/rest/v1/family_media_references') {
       return visibleMedia
@@ -57,6 +66,8 @@ Deno.test('media URL Edge Function enforces identity, membership, RLS metadata a
   try {
     const noAuth = await createFamilyMediaUrlHandler(request({ family_id: familyId, media_id: mediaId }, ''))
     if (noAuth.status !== 401) throw new Error('Missing JWT was not denied.')
+    const invalidAuth = await createFamilyMediaUrlHandler(request({ family_id: familyId, media_id: mediaId }, 'Bearer invalid-token'))
+    if (invalidAuth.status !== 401) throw new Error('Invalid JWT was not denied by handler-level verification.')
     const tooLong = await createFamilyMediaUrlHandler(request({ family_id: familyId, media_id: mediaId, expires_in: 61 }))
     if (tooLong.status !== 400) throw new Error('A direct function call requested a URL longer than 60 seconds.')
     const tooMany = await createFamilyMediaUrlHandler(request({ family_id: familyId, media_ids: Array.from({ length: 101 }, () => mediaId) }))
@@ -84,6 +95,7 @@ Deno.test('media URL Edge Function enforces identity, membership, RLS metadata a
     const signsBeforeExternalOnly = storageSignCalls
     const externalOnly = await createFamilyMediaUrlHandler(request({ family_id: familyId, media_id: mediaId, expires_in: 3 }))
     if (externalOnly.status !== 200 || storageSignCalls !== signsBeforeExternalOnly) throw new Error('An external-only video attempted to sign a missing private original path.')
+    if (!observedPrivilegedKeys.length || observedPrivilegedKeys.some((key) => key !== expectedPrivilegedKey)) throw new Error('The named secret API key was not preferred for privileged media requests.')
   } finally {
     globalThis.fetch = originalFetch
     for (const [key, value] of previousEnv) {

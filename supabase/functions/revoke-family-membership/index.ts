@@ -5,7 +5,7 @@ export async function revokeFamilyMembershipHandler(request: Request): Promise<R
   if (request.method === 'OPTIONS') return cors ? new Response('ok', { headers: cors }) : new Response('Origin is not allowed', { status: 403 })
   if (!cors) return new Response('Origin is not allowed', { status: 403 })
   if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405, cors)
-  let body: { family_id?: string; membership_id?: string }
+  let body: { family_id?: string; membership_id?: string; diagnostic?: boolean }
   try { body = await request.json() } catch { return jsonResponse({ error: 'Invalid request body.' }, 400, cors) }
   const familyId = body.family_id ?? ''
   const membershipId = body.membership_id ?? ''
@@ -15,6 +15,7 @@ export async function revokeFamilyMembershipHandler(request: Request): Promise<R
 
   const verified = await requireAdministrator(request, familyId)
   if (!isVerifiedAdmin(verified)) return verified
+  if (body.diagnostic === true) return jsonResponse({ diagnostic: true, authenticated: true }, 200, verified.cors)
   const { client, user: actor } = verified
   const { error } = await client.rpc('revoke_family_membership', {
     target_family_id: familyId,

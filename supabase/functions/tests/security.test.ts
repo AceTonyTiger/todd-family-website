@@ -19,21 +19,28 @@ function request(path: string, body: unknown, options: { authorization?: string;
 }
 
 Deno.test('Edge Functions enforce origin, JWT membership, transactional invite recovery and revocation rules', async () => {
-  const envKeys = ['APP_ORIGINS', 'APP_REDIRECT_URL', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY']
+  const envKeys = ['APP_ORIGINS', 'APP_REDIRECT_URL', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_PUBLISHABLE_KEYS', 'SUPABASE_SECRET_KEYS']
   const previousEnv = new Map(envKeys.map((key) => [key, Deno.env.get(key)]))
   const originalFetch = globalThis.fetch
+  const expectedPrivilegedKey = 'sb_secret_synthetic-family_edge_runtime'
+  const observedPrivilegedKeys: string[] = []
   const inviteState = { created: false, provisionFailure: true, emailCount: 0, rpcCount: 0, prepareCount: 0, role: 'administrator' }
 
   Deno.env.set('APP_ORIGINS', origin)
   Deno.env.set('APP_REDIRECT_URL', `${origin}/`)
   Deno.env.set('SUPABASE_URL', 'http://127.0.0.1:54321')
   Deno.env.set('SUPABASE_PUBLISHABLE_KEY', 'synthetic-publishable-key')
-  Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-service-role-key')
+  Deno.env.set('SUPABASE_PUBLISHABLE_KEYS', JSON.stringify({ default: 'sb_publishable_synthetic_test' }))
+  Deno.env.set('SUPABASE_SECRET_KEYS', JSON.stringify({ 'family_edge_runtime': expectedPrivilegedKey }))
 
   globalThis.fetch = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
-    if (url.pathname === '/auth/v1/user') return json({ id: adminId, aud: 'authenticated', role: 'authenticated', email: 'admin@example.invalid', app_metadata: {}, user_metadata: {} })
+    if (url.pathname === '/rest/v1/family_memberships') observedPrivilegedKeys.push(new Headers(init?.headers).get('apikey') ?? '')
+    if (url.pathname === '/auth/v1/user') {
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer synthetic-user-token') return json({ message: 'Invalid token' }, 401)
+      return json({ id: adminId, aud: 'authenticated', role: 'authenticated', email: 'admin@example.invalid', app_metadata: {}, user_metadata: {} })
+    }
     if (url.pathname === '/rest/v1/family_memberships' && method === 'GET') {
       const targetUser = url.searchParams.get('user_id')?.replace('eq.', '')
       if (targetUser === adminId) return json({ role: inviteState.role, status: 'active' })
@@ -76,6 +83,8 @@ Deno.test('Edge Functions enforce origin, JWT membership, transactional invite r
     if (noOrigin.status !== 403) throw new Error('Unapproved origin was not denied.')
     const noToken = await inviteFamilyMemberHandler(request('/invite-family-member', { family_id: familyId, email: 'new@example.invalid' }))
     if (noToken.status !== 401) throw new Error('Missing user JWT was not denied with 401.')
+    const invalidToken = await inviteFamilyMemberHandler(request('/invite-family-member', { family_id: familyId, email: 'new@example.invalid' }, { authorization: 'Bearer invalid-token' }))
+    if (invalidToken.status !== 401) throw new Error('Invalid user JWT was not denied by handler-level verification.')
     const badEmail = await inviteFamilyMemberHandler(request('/invite-family-member', { family_id: familyId, email: 'not-an-email' }, { authorization: 'Bearer synthetic-user-token' }))
     if (badEmail.status !== 400) throw new Error('Malformed invitation input was not rejected.')
 
@@ -102,6 +111,7 @@ Deno.test('Edge Functions enforce origin, JWT membership, transactional invite r
     inviteState.role = 'administrator'
     const lastAdmin = await revokeFamilyMembershipHandler(request('/revoke-family-membership', { family_id: familyId, membership_id: inviteId }, { authorization: 'Bearer synthetic-user-token' }))
     if (lastAdmin.status !== 409) throw new Error('Last-admin conflict was not returned by the Edge Function.')
+    if (!observedPrivilegedKeys.length || observedPrivilegedKeys.some((key) => key !== expectedPrivilegedKey)) throw new Error('The named secret API key was not preferred for privileged Edge Function requests.')
   } finally {
     globalThis.fetch = originalFetch
     for (const [key, value] of previousEnv) {

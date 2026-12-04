@@ -7,6 +7,7 @@ type Body = {
   membership_id?: string
   role?: string
   status?: string
+  diagnostic?: boolean
 }
 
 const uuid = (value: string | undefined) => Boolean(value && /^[0-9a-f-]{36}$/i.test(value))
@@ -42,6 +43,9 @@ export async function manageFamilyAccessHandler(request: Request): Promise<Respo
   const verified = await requireAdministrator(request, familyId)
   if (!isVerifiedAdmin(verified)) return verified
   const { client, user: actor } = verified
+  if (body.diagnostic === true) {
+    return jsonResponse({ diagnostic: true, authenticated: true }, 200, verified.cors)
+  }
 
   if (body.action === 'resend_invitation') {
     if (!uuid(body.invitation_id)) return jsonResponse({ error: 'A valid invitation ID is required.' }, 400, cors)
