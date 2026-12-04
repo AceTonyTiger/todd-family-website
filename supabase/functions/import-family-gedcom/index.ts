@@ -339,7 +339,6 @@ export async function importFamilyGedcomHandler(request: Request): Promise<Respo
   const familyId = String(body.family_id ?? '')
   const verified = await requireAdministrator(request, familyId)
   if (!isVerifiedAdmin(verified)) return verified
-  if (body.diagnostic === true) return jsonResponse({ diagnostic: true, authenticated: true }, 200, verified.cors)
   const action = body.action
 
   if (action === 'commit') {

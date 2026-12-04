@@ -7,7 +7,7 @@ import { features } from './data/features'
 import { WelcomeScreen } from './components/WelcomeScreen'
 import { ViewAsContext, useViewAs } from './auth/ViewAsContext'
 import type { FamilyRole } from './auth/AuthProvider'
-import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE, brandedSiteTitle } from './data/branding'
+import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from './data/branding'
 import { FamilyTreeLogo } from './components/FamilyTreeLogo'
 
 const FeaturePage = lazy(() => import('./pages/FeaturePage').then(({ FeaturePage }) => ({ default: FeaturePage })))
@@ -77,7 +77,7 @@ function PrivateFamilySite() {
 }
 
 function PrivateFamilyLayout() {
-  const { client, membership, familyName, user, signOut } = useAuth()
+  const { client, membership, user, signOut } = useAuth()
   const { actualRole, effectiveRole, previewRole, setPreviewRole } = useViewAs()
   const [initialRoute] = useState(routeFromLocation)
   const [current, setCurrent] = useState(initialRoute.page)
@@ -97,8 +97,8 @@ function PrivateFamilyLayout() {
   const welcomeSessionKey = `todd-family-welcome:${membership?.family_id ?? ''}:${user?.id ?? ''}`
 
   useEffect(() => {
-    document.title = `${brandedSiteTitle(appearance.site_title)} — ${appearance.site_subtitle || SITE_BRAND_SUBTITLE}`
-  }, [appearance.site_title, appearance.site_subtitle])
+    document.title = `${SITE_BRAND_NAME} — ${SITE_BRAND_SUBTITLE}`
+  }, [])
 
   useEffect(() => {
     try { window.localStorage.setItem('todd-family-sidebar-expanded', String(sidebarExpanded)) } catch { /* The sidebar remains controllable for the current session. */ }
@@ -150,7 +150,7 @@ function PrivateFamilyLayout() {
     ]).then(([settingsResult, featuresResult]) => {
       if (cancelled) return
       if (settingsResult.error || featuresResult.error) { setSettingsError(true); setSettingsReady(true); return }
-      if (settingsResult.data) setAppearance({ ...settingsResult.data, site_title: brandedSiteTitle(settingsResult.data.site_title), appearance: settingsResult.data.appearance ?? {} } as Appearance)
+      if (settingsResult.data) setAppearance({ ...settingsResult.data, site_title: SITE_BRAND_NAME, site_subtitle: SITE_BRAND_SUBTITLE, appearance: settingsResult.data.appearance ?? {} } as Appearance)
       const mapped = Object.fromEntries((featuresResult.data ?? []).map((entry) => [entry.feature_key, entry.enabled])) as Record<string, boolean>
       setFeatureSettings((currentSettings) => ({ ...currentSettings, ...mapped }))
       setSettingsReady(true)
@@ -204,7 +204,7 @@ function PrivateFamilyLayout() {
     {previewRole && <div className="view-as-banner" role="status"><span>Previewing as <strong>{previewRole === 'administrator' ? 'Administrator' : previewRole === 'family_member' ? 'Family member' : 'Read-only viewer'}</strong></span><button type="button" onClick={() => setPreviewRole(null)}>Return to Administrator</button></div>}
     <header className="site-header">
       <button type="button" className="sidebar-toggle" aria-label={smallViewport ? (mobileSidebarOpen ? 'Close navigation menu' : 'Open navigation menu') : (sidebarExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar')} aria-expanded={smallViewport ? mobileSidebarOpen : sidebarExpanded} aria-controls="site-nav" onClick={() => { if (smallViewport) setMobileSidebarOpen((open) => !open); else setSidebarExpanded((expanded) => !expanded) }}><span aria-hidden="true">☰</span></button>
-      <button className="brand" onClick={() => navigate('home')} aria-label={`${brandedSiteTitle(appearance.site_title || familyName)} home`}><FamilyTreeLogo className="brand-tree-logo" /><span className="brand-text"><strong>{brandedSiteTitle(appearance.site_title || familyName)}</strong><small>{appearance.site_subtitle || SITE_BRAND_SUBTITLE}</small></span></button>
+      <button className="brand" onClick={() => navigate('home')} aria-label={`${SITE_BRAND_NAME} home`}><FamilyTreeLogo className="brand-tree-logo" /><span className="brand-text"><strong>{SITE_BRAND_NAME}</strong><small>{SITE_BRAND_SUBTITLE}</small></span></button>
       <div className="header-actions">{actualRole === 'administrator' && <label className="view-as-select">View as<select aria-label="View website as" value={previewRole ?? 'administrator'} onChange={(event) => setPreviewRole(event.target.value === 'administrator' ? 'administrator' : event.target.value as FamilyRole)}><option value="administrator">Administrator</option><option value="family_member">Family member</option><option value="read_only">Read-only viewer</option></select></label>}<span className="prototype-pill"><span />{effectiveRole.replaceAll('_', ' ')}</span><span className="account-email">{user?.email}</span><button className="logout-button" onClick={signOutAndResetWelcome}>Sign out</button></div>
     </header>
     <div className="site-layout">
@@ -212,7 +212,7 @@ function PrivateFamilyLayout() {
     <div className="site-main-column">
     {settingsError && <p className="private-error" role="status">Family appearance and section settings could not be loaded. Database access is restricted until settings are available.</p>}
     <main><Suspense fallback={<div className="private-loading">Opening this part of the family archive…</div>}>{!settingsReady ? <div className="private-loading">Loading your family archive preferences…</div> : current === 'home' ? <Home onNavigate={navigate} items={availableFeatures} appearance={appearance} /> : current === 'family-tree' ? <FamilyArchive view="tree" onNavigate={navigate} selectedPersonId={selectedPersonId} onPersonSelect={setSelectedPersonId} onOpenProfile={openProfile} onOpenMedia={(id, queueIds) => { setSelectedMediaId(id); setSelectedMediaQueueIds(queueIds ?? []); navigate('photo-albums') }} /> : current === 'family-members' ? <FamilyArchive view="directory" onNavigate={navigate} selectedPersonId={selectedPersonId} onPersonSelect={setSelectedPersonId} onOpenProfile={openProfile} onOpenMedia={(id, queueIds) => { setSelectedMediaId(id); setSelectedMediaQueueIds(queueIds ?? []); navigate('photo-albums') }} /> : current === 'family-map' ? <FamilyMap onPersonSelect={openProfile} /> : current === 'family-profile' ? <FamilyArchive view="profile" onNavigate={navigate} selectedPersonId={selectedPersonId} onPersonSelect={setSelectedPersonId} onOpenProfile={openProfile} onOpenMedia={(id, queueIds) => { setSelectedMediaId(id); setSelectedMediaQueueIds(queueIds ?? []); navigate('photo-albums') }} /> : current === 'photo-albums' || current === 'home-movies' ? <MediaLibrary key={current} initialType={current === 'home-movies' ? 'video' : 'all'} initialMediaId={selectedMediaId} initialPhotoQueueIds={selectedMediaQueueIds} onInitialMediaOpened={() => setSelectedMediaId('')} canDownload={effectiveRole !== 'read_only'} onPersonClick={(id: string) => openProfile(id)} /> : current === 'administration' ? isAdmin ? <ProtectedRoute role="administrator"><Administration appearance={appearance} onAppearanceChange={setAppearance} featureSettings={featureSettings} onFeatureSettingsChange={updateFeature} onReviewPerson={openProfile} /></ProtectedRoute> : <Home onNavigate={navigate} items={availableFeatures} appearance={appearance} /> : current === 'family-history' ? <FamilyHistory onHome={() => navigate('home')} onPersonSelect={openProfile} /> : <FeaturePage id={current} onHome={() => navigate('home')} />}</Suspense></main>
-    <footer className="site-footer"><button className="footer-brand" onClick={() => navigate('home')}>{appearance.site_title}</button><p>{appearance.site_subtitle}</p><small>Private archive · Access verified for each session</small></footer>
+    <footer className="site-footer"><button className="footer-brand" onClick={() => navigate('home')}>{SITE_BRAND_NAME}</button><p>{SITE_BRAND_SUBTITLE}</p><small>Private archive · Access verified for each session</small></footer>
     </div>
     </div>
     {showWelcome && <WelcomeScreen mediaIds={appearance.appearance?.welcome_media_ids} music={appearance.appearance} onEnter={enterFamilySite} />}

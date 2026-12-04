@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { features } from '../data/features'
+import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from '../data/branding'
 import { FamilyArchive } from '../pages/FamilyArchive'
 import { FamilyRecordReview } from './FamilyRecordReview'
 import { FamilyHistory } from '../pages/FamilyHistory'
@@ -13,12 +14,6 @@ type Appearance = { site_title: string; site_subtitle: string; hero_image_path: 
 type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; sensitivity: string; moderation_status: string }
 type AccessRow = { id: string; user_id: string; role: string; status: string; created_at: string; email?: string; display_name?: string }
 type WelcomePhoto = { id: string; title: string; url: string }
-type SecurityDiagnosticRow = { name: string; status: 'PASS' | 'FAIL'; detail: string; httpStatus?: number }
-const securityDiagnosticFunctions = [
-  'invite-family-member', 'manage-family-access', 'revoke-family-membership',
-  'import-family-gedcom', 'create-family-media-url',
-] as const
-
 const panels: { id: Panel; label: string; icon: string; state: 'working' | 'placeholder' }[] = [
   { id: 'overview', label: 'Overview', icon: '▦', state: 'working' },
   { id: 'members', label: 'Family members', icon: '◉', state: 'working' },
@@ -69,11 +64,7 @@ export function Administration({
   const welcomePhotoRowsRef = useRef<WelcomePhoto[]>([])
   const welcomePhotoIdsRef = useRef<string[]>([])
   const [syncBusy, setSyncBusy] = useState(false)
-  const [securityDiagnosticBusy, setSecurityDiagnosticBusy] = useState(false)
-  const [securityDiagnosticResults, setSecurityDiagnosticResults] = useState<SecurityDiagnosticRow[] | null>(null)
-
   const familyId = membership?.family_id
-  const canRunSecurityDiagnostic = membership?.role === 'administrator' && membership.status === 'active'
   useEffect(() => setAppearanceForm(appearance), [appearance])
   useEffect(() => () => { if (welcomeMusicPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(welcomeMusicPreviewUrl) }, [welcomeMusicPreviewUrl])
 
@@ -228,12 +219,11 @@ export function Administration({
     event.preventDefault(); if (!client || !familyId) return
     setBusy(true); setError(''); setSuccess('')
     const { error: e } = await client.from('family_settings').update({
-      site_title: appearanceForm.site_title.trim(), site_subtitle: appearanceForm.site_subtitle.trim(),
       hero_image_path: appearanceForm.hero_image_path, appearance: appearanceForm.appearance ?? {}, updated_by: user?.id ?? null,
     }).eq('family_id', familyId)
     setBusy(false)
     if (e) setError('Website appearance could not be saved.')
-    else { onAppearanceChange(appearanceForm); setSuccess('Website appearance saved.') }
+    else { onAppearanceChange({ ...appearanceForm, site_title: SITE_BRAND_NAME, site_subtitle: SITE_BRAND_SUBTITLE }); setSuccess('Website appearance saved.') }
   }
 
   async function uploadWelcomeMusic(event: ChangeEvent<HTMLInputElement>) {
@@ -287,7 +277,7 @@ export function Administration({
       const result = await syncLocalWelcomeMusic(client)
       setWelcomeMusicTracks(result.tracks.map(({ id, title }) => ({ id, title })))
       if (!result.folderAvailable) {
-        setError('The local Todd Family Archive/Music folder was not found. Add MP3 or M4A files there and sync again.')
+        setError('The configured local Music archive folder was not found. Add MP3 or M4A files there and sync again.')
       } else if (result.tracks.length) {
         const currentMusicId = appearanceForm.appearance?.welcome_music_media_id
         const selectedTrackId = currentMusicId && result.tracks.some((track) => track.id === currentMusicId)
@@ -328,42 +318,6 @@ export function Administration({
     finally { setSyncBusy(false) }
   }
 
-  async function runSecurityDiagnostic() {
-    if (!client || !familyId || !canRunSecurityDiagnostic || securityDiagnosticBusy) return
-    setSecurityDiagnosticBusy(true)
-    setSecurityDiagnosticResults(null)
-    const dummyId = '00000000-0000-4000-8000-000000000000'
-    const rows = await Promise.all(securityDiagnosticFunctions.map(async (name): Promise<SecurityDiagnosticRow> => {
-      const body = { family_id: familyId, diagnostic: true, ...(name === 'create-family-media-url' ? { media_id: dummyId } : {}), ...(name === 'revoke-family-membership' ? { membership_id: dummyId } : {}) }
-      try {
-        const { data, error: invokeError } = await client.functions.invoke(name, { body })
-        if (!invokeError && data?.diagnostic === true && data?.authenticated === true) {
-          return { name, status: 'PASS', detail: name === 'create-family-media-url' ? 'Authenticated session and active membership verified; privileged key lookup succeeded.' : 'Authenticated administrator and privileged key lookup succeeded.', httpStatus: 200 }
-        }
-
-        const context = invokeError && typeof invokeError === 'object' && 'context' in invokeError ? invokeError.context : null
-        let httpStatus: number | undefined
-        let detail = invokeError?.message || 'The function returned an unexpected diagnostic response.'
-        if (context instanceof Response) {
-          httpStatus = context.status
-          try {
-            const payload = await context.clone().json() as { error?: unknown }
-            if (typeof payload?.error === 'string') detail = payload.error.slice(0, 300)
-          } catch {
-            detail = context.statusText || detail
-          }
-        }
-        if (httpStatus === 401) detail = 'The site session was not accepted by Supabase Auth. Refresh your sign-in and retry.'
-        else if (httpStatus === 403) detail = detail || 'The active administrator membership check was denied.'
-        else if (httpStatus === 500 && !detail) detail = 'The function could not verify its runtime key or membership lookup.'
-        return { name, status: 'FAIL', detail, httpStatus }
-      } catch (cause) {
-        return { name, status: 'FAIL', detail: cause instanceof Error ? cause.message : 'The function request failed before a response was received.' }
-      }
-    }))
-    setSecurityDiagnosticResults(rows)
-    setSecurityDiagnosticBusy(false)
-  }
 
   return <section className="admin-page" aria-labelledby="admin-title">
     <div className="admin-heading"><div><p className="eyebrow">Private archive controls</p><h1 id="admin-title">Administration</h1><p>Manage records and access for this family archive.</p></div><div className="admin-heading-actions">{localArchiveSyncEnabled() && <button type="button" className="admin-primary" onClick={() => void syncArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing archive…' : 'Sync Family Archive'}</button>}<span className="admin-role-pill">Administrator</span></div></div>
@@ -372,9 +326,7 @@ export function Administration({
       <div className="admin-content"><div className="admin-panel-title"><div><p className="eyebrow">{panels.find((item) => item.id === panel)?.state === 'working' ? 'Available now' : 'Future phase'}</p><h2>{panels.find((item) => item.id === panel)?.label}</h2></div></div>
         {error && <p className="admin-error" role="alert">{error}</p>}{success && <p className="admin-success" role="status">{success}</p>}
         {panel === 'overview' && <div className="admin-overview"><div className="admin-stat"><strong>{overview.members}</strong><span>Archive people</span></div><div className="admin-stat"><strong>{overview.users}</strong><span>Auth memberships</span></div><div className="admin-stat"><strong>{overview.pending}</strong><span>Invitation records</span></div><div className="admin-stat"><strong>{overview.events}</strong><span>Life events</span></div><div className="admin-callout"><strong>Security status</strong><p>Access is protected by Auth, active membership checks, database row policies, and a private storage bucket. The public site shows the sign-in screen only.</p></div>
-          {canRunSecurityDiagnostic && <section className="admin-callout security-diagnostic" aria-labelledby="security-diagnostic-title"><strong id="security-diagnostic-title">Staged security rotation</strong><p>Check the signed-in session and runtime key access for all five Edge Functions. This diagnostic performs no invitations, imports, media signing, or record changes.</p><button type="button" className="admin-primary" onClick={() => void runSecurityDiagnostic()} disabled={securityDiagnosticBusy || !client}>{securityDiagnosticBusy ? 'Checking Edge Functions…' : 'Run Security Diagnostic'}</button>
-            {securityDiagnosticResults && <div className="security-diagnostic-results" aria-live="polite"><h3>Function checks</h3><ul>{securityDiagnosticResults.map((row) => <li key={row.name} data-status={row.status.toLowerCase()}><div><strong>{row.name}</strong><span>{row.status}{row.httpStatus ? ` · HTTP ${row.httpStatus}` : ''}</span></div><p>{row.detail}</p></li>)}</ul></div>}
-          </section>}
+
         </div>}
 
         {panel === 'history' && <FamilyHistory editorOnly onPersonSelect={(id) => onReviewPerson?.(id)} />}
@@ -425,9 +377,9 @@ export function Administration({
         {panel === 'features' && <div className="feature-settings-list">{featureRows.map((item) => <label key={item.id} className="feature-setting"><span><strong>{item.label}</strong><small>{item.description}</small></span><input type="checkbox" checked={featureSettings[item.id] ?? item.enabled} onChange={(e) => void toggleFeature(item.id, e.target.checked)} /><span className="switch-label">{(featureSettings[item.id] ?? item.enabled) ? 'Enabled' : 'Disabled'}</span></label>)}</div>}
 
         {panel === 'appearance' && <form className="admin-form appearance-form" onSubmit={saveAppearance}>
-          <h3>Scrapbook identity</h3><p className="admin-hint">Theme colours remain the approved Scottish palette. These settings only change the title, subtitle, and hero placeholder image.</p>
-          <label>Site title<input required maxLength={70} value={appearanceForm.site_title} onChange={(e) => setAppearanceForm({ ...appearanceForm, site_title: e.target.value })} /></label>
-          <label>Subtitle<input required maxLength={120} value={appearanceForm.site_subtitle} onChange={(e) => setAppearanceForm({ ...appearanceForm, site_subtitle: e.target.value })} /></label>
+          <h3>Scrapbook identity</h3><p className="admin-hint">The website name and subtitle are fixed. These settings control the hero image and welcome-screen presentation.</p>
+          <label>Website name<input value={SITE_BRAND_NAME} readOnly /></label>
+          <label>Website subtitle<input value={SITE_BRAND_SUBTITLE} readOnly /></label>
           <label>Hero image<select value={appearanceForm.hero_image_path} onChange={(e) => setAppearanceForm({ ...appearanceForm, hero_image_path: e.target.value })}><option value="/images/highlands-dawn.jpg">Highland loch at dawn</option><option value="/images/edinburgh-blue-hour.jpg">Edinburgh at blue hour</option><option value="/images/highland-cottage.jpg">Highland cottage</option><option value="/images/skye-coast.jpg">Skye coastline</option></select></label>
           <fieldset className="welcome-settings"><legend>Cinematic welcome screen</legend>
             <label className="welcome-enable"><input type="checkbox" checked={appearanceForm.appearance?.welcome_enabled !== false} onChange={(event) => setAppearanceForm((current) => ({ ...current, appearance: { ...current.appearance, welcome_enabled: event.target.checked } }))} /><span><strong>Show welcome screen after login</strong><small>Shown once per login session.</small></span></label>
@@ -450,7 +402,7 @@ export function Administration({
               setAppearanceForm((current) => ({ ...current, appearance: { ...current.appearance, welcome_music_media_id: event.target.value || undefined, ...(event.target.value ? {} : { welcome_music_enabled: false }) } }))
             }}><option value="">Choose a soundtrack</option>{welcomeMusicTracks.map((track) => <option key={track.id} value={track.id}>{track.title}</option>)}</select></label>
             <label className="welcome-music-upload">Upload or replace soundtrack<input type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" onChange={(event) => void uploadWelcomeMusic(event)} disabled={welcomeMusicBusy} /></label>
-            <div className="welcome-music-sync"><button type="button" className="admin-quiet-action" onClick={() => void syncWelcomeMusicFolder()} disabled={welcomeMusicSyncBusy}>{welcomeMusicSyncBusy ? 'Syncing Music folder…' : 'Sync Music Folder'}</button><small>Scans ~/Desktop/Todd Family Archive/Music and subfolders; originals stay unchanged.</small></div>
+            <div className="welcome-music-sync"><button type="button" className="admin-quiet-action" onClick={() => void syncWelcomeMusicFolder()} disabled={welcomeMusicSyncBusy}>{welcomeMusicSyncBusy ? 'Syncing Music folder…' : 'Sync Music Folder'}</button><small>Scans the configured local Music archive folder and subfolders; originals stay unchanged.</small></div>
             <p className="admin-hint">MP3 and M4A only, up to 15 MB. Tracks are stored in the private family bucket. Upload music you have permission to use; no music is bundled or downloaded.</p>
             {appearanceForm.appearance?.welcome_music_media_id ? <div className="welcome-music-preview-actions"><span>{welcomeMusicPreviewUrl ? 'Soundtrack preview ready.' : 'A private soundtrack is selected.'}</span><button type="button" className="admin-quiet-action" onClick={() => void loadWelcomeMusicPreview()} disabled={welcomeMusicPreviewBusy}>{welcomeMusicPreviewBusy ? 'Loading preview…' : 'Load music preview'}</button></div> : <p className="admin-empty">No welcome soundtrack selected.</p>}
             {welcomeMusicPreviewUrl && <audio ref={previewAudioRef} className="welcome-music-preview" controls preload="metadata" src={welcomeMusicPreviewUrl} aria-label="Preview welcome soundtrack" />}
@@ -463,7 +415,7 @@ export function Administration({
 
         {panel === 'storage' && <div className="admin-storage"><span className="storage-icon">▤</span><p className="eyebrow">Catalogued media references</p><strong>{mediaBytes === null ? '—' : `${(mediaBytes / (1024 * 1024)).toFixed(2)} MB`}</strong><p>This total sums file sizes recorded in the archive media catalogue. It may not include unreferenced Storage objects and is not the provider quota meter.</p><div className="admin-callout"><strong>Provider quota</strong><p>Check Supabase Dashboard → Storage for authoritative project usage. No paid upgrade is configured by this page.</p></div></div>}
 
-        {panel === 'imports' && <div className="admin-stack"><FamilyArchive view="import" onNavigate={() => undefined} selectedPersonId="" onPersonSelect={() => undefined} /><div className="admin-list"><h3>Import history</h3>{imports.length ? imports.map((item) => { const retired = item.summary?.source_active === false; return <article key={item.id}><span className="activity-mark">⇄</span><div><strong>{item.source_filename}</strong><small>{item.format} · {retired ? 'archived source · inactive' : item.status} · {new Date(item.created_at).toLocaleString()}</small></div></article> }) : <p className="admin-empty">No import has been committed.</p>}</div><div className="admin-callout"><strong>Todd Ancestry GEDCOM is the single genealogy source</strong><p>Sync Family Trees reads only Todd family tree.ged, applies valid genealogical updates automatically, and preserves manually created profiles and website-only content. The separate Riddell GEDCOM remains an untouched archive original and is not synchronized.</p></div></div>}
+        {panel === 'imports' && <div className="admin-stack"><FamilyArchive view="import" onNavigate={() => undefined} selectedPersonId="" onPersonSelect={() => undefined} /><div className="admin-list"><h3>Import history</h3>{imports.length ? imports.map((item) => { const retired = item.summary?.source_active === false; return <article key={item.id}><span className="activity-mark">⇄</span><div><strong>{item.source_filename}</strong><small>{item.format} · {retired ? 'archived source · inactive' : item.status} · {new Date(item.created_at).toLocaleString()}</small></div></article> }) : <p className="admin-empty">No import has been committed.</p>}</div><div className="admin-callout"><strong>Ancestry GEDCOM is the single genealogy source</strong><p>Sync Family Trees reads only the configured active Ancestry source, applies valid genealogical updates automatically, and preserves manually created profiles and website-only content. Other source originals remain archived unchanged.</p></div></div>}
 
         {panel === 'backups' && <div className="admin-stack"><div className="admin-callout"><strong>Backup and restore is a documented procedure.</strong><p>Automatic backup/restore controls are a future feature. No backup has been created from this page.</p><p>Review <code>docs/BACKUP_AND_RESTORE.md</code> before any archive data is entered. Database and original-media exports must be encrypted and stored separately from this public frontend project.</p></div><div className="admin-list"><h3>Backup status</h3><p className="admin-empty">No backup schedule or restore point is registered.</p></div></div>}
       </div>

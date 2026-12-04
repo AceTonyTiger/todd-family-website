@@ -169,7 +169,7 @@ export function Home({ onNavigate, items = features.filter((feature) => feature.
     return () => { active = false }
   }, [client, membership?.family_id])
   const selectedHero = { ...heroMedia, src: publicAssetUrl(appearance?.hero_image_path || heroMedia.src) }
-  const titleWords = (appearance?.site_title ?? SITE_BRAND_NAME).split(' ')
+  const titleWords = SITE_BRAND_NAME.split(' ')
   const titleFirstLine = titleWords.shift() ?? 'The'
   const titleSecondLine = titleWords.join(' ') || 'Family'
   return <div className="home-page">
@@ -182,16 +182,16 @@ export function Home({ onNavigate, items = features.filter((feature) => feature.
         <div className="hero-content">
           <p className="eyebrow hero-eyebrow"><span /> A living family archive</p>
           <h1 id="hero-title">{titleFirstLine}<br /><em>{titleSecondLine}</em></h1>
-          <p className="hero-subtitle">{appearance?.site_subtitle ?? 'Our Story, Through the Generations'}</p>
+          <p className="hero-subtitle">Our Story, Through the Generations</p>
           <p className="hero-lede">Every family has a story. This is a place to gather the people, places and moments that make ours.</p>
           <button className="primary-button" onClick={() => onNavigate('family-tree')}>Explore our story <span>↗</span></button>
         </div>
         <aside className="hero-history" aria-labelledby="hero-history-title">
           <p className="eyebrow">A home for shared family memories</p>
-          <h2 id="hero-history-title">The Todd Family Story</h2>
+          <h2 id="hero-history-title">Our Family Story</h2>
           <p className="hero-history-subtitle">Stories, photographs and family connections</p>
           <p className="hero-history-introduction">{heritageIntroduction}</p>
-          <button className="primary-button" onClick={() => onNavigate('family-history')}>Read Our Family History <span>↗</span></button>
+          <button className="primary-button" onClick={() => onNavigate('family-history')}>Read Our Family Story <span>↗</span></button>
         </aside>
       </div>
       <div className="hero-caption"><span className="caption-rule" /> Scotland, a landscape of many stories</div>

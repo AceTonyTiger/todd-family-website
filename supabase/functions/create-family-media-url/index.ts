@@ -42,7 +42,7 @@ export async function createFamilyMediaUrlHandler(request: Request): Promise<Res
   if (!authorization) return response({ error: 'Authentication required.' }, 401, cors)
   if (!url || !publishable || !privilegedApiKey) return response({ error: 'Server configuration incomplete.' }, 500, cors)
 
-  let body: { family_id?: string; media_id?: string; media_ids?: string[]; expires_in?: number; include_thumbnails?: boolean; include_originals?: boolean; diagnostic?: boolean }
+  let body: { family_id?: string; media_id?: string; media_ids?: string[]; expires_in?: number; include_thumbnails?: boolean; include_originals?: boolean }
   try { body = await request.json() } catch { return response({ error: 'Invalid request body.' }, 400, cors) }
   const familyId = body.family_id ?? ''
   const mediaIds = Array.isArray(body.media_ids) ? [...new Set(body.media_ids)] : [body.media_id ?? '']
@@ -64,7 +64,6 @@ export async function createFamilyMediaUrlHandler(request: Request): Promise<Res
     .select('status').eq('family_id', familyId).eq('user_id', user.id).maybeSingle()
   if (membershipError) return response({ error: 'Unable to verify family access.' }, 500, cors)
   if (membership?.status !== 'active') return response({ error: 'Active family membership required.' }, 403, cors)
-  if (body.diagnostic === true) return response({ diagnostic: true, authenticated: true }, 200, cors)
 
   // Resolve through the caller's RLS session. Hidden/sensitive media has no
   // visible metadata row, so service credentials never sign it.
