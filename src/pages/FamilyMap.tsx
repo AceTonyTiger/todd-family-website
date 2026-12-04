@@ -25,6 +25,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
   const { actualRole, effectiveRole } = useViewAs()
   const familyId = membership?.family_id
   const isAdmin = actualRole === 'administrator' && effectiveRole === 'administrator'
+  const previewingMember = actualRole === 'administrator' && effectiveRole !== 'administrator'
   const [people, setPeople] = useState<FamilyMapPerson[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -43,9 +44,9 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
     setLoading(true)
     setError('')
     const [personResult, locationResult, eventResult, linkResult, portraitResult, privateLocationResult] = await Promise.all([
-      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,living_status,birth_location_id,death_location_id,death_date,death_date_text,residence_location_id').eq('family_id', familyId).order('surname').order('given_names'),
+      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,living_status,birth_location_id,death_location_id,death_date,death_date_text,residence_location_id,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
       client.from('family_locations').select('id,label,place_text,region,country,latitude,longitude,location_kind,sensitivity,moderation_status,address_display_mode,display_address').eq('family_id', familyId).order('label'),
-      client.from('family_events').select('id,event_type,event_date,event_date_end,location_id,place_text,created_at').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
+      client.from('family_events').select('id,event_type,event_date,event_date_end,location_id,place_text,created_at,sensitivity,moderation_status').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
       client.from('family_event_people').select('event_id,family_member_id').eq('family_id', familyId),
       client.from('family_member_profile_media').select('family_member_id,media_id').eq('family_id', familyId),
       isAdmin ? client.from('family_location_private_details').select('location_id,formatted_address,exact_latitude,exact_longitude').eq('family_id', familyId) : Promise.resolve({ data: [], error: null }),
@@ -57,14 +58,17 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
       return
     }
     const privateByLocation = new Map((privateLocationResult.data ?? []).map((detail) => [detail.location_id, detail]))
-    const locationsRows = ((locationResult.data ?? []) as FamilyMapLocation[]).map((location) => {
+    const visibleLocations = (locationResult.data ?? []).filter((location) => !previewingMember || (
+      location.moderation_status === 'approved' && location.address_display_mode !== 'full_address' && location.display_address == null
+    ))
+    const locationsRows = (visibleLocations as FamilyMapLocation[]).map((location) => {
       const detail = privateByLocation.get(location.id)
       return detail && isAdmin ? { ...location, latitude: detail.exact_latitude, longitude: detail.exact_longitude, private_formatted_address: detail.formatted_address } : location
     })
     const locationById = new Map(locationsRows.map(location => [location.id, location]))
     const eventMap = new Map<string, FamilyMapEvent[]>()
     if (!eventResult.error && !linkResult.error) {
-      const eventById = new Map((eventResult.data ?? []).map(row => [row.id, row]))
+      const eventById = new Map((eventResult.data ?? []).filter((row) => !previewingMember || (row.moderation_status === 'approved' && row.sensitivity === 'general')).map(row => [row.id, row]))
       for (const link of linkResult.data ?? []) {
         const event = eventById.get(link.event_id)
         if (!event) continue
@@ -80,7 +84,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
         for (const row of portraitResult.data) if (urls.thumbnailUrls[row.media_id] || urls.originalUrls[row.media_id]) photos[row.family_member_id] = urls.thumbnailUrls[row.media_id] ?? urls.originalUrls[row.media_id]
       } catch { /* Keep the initials fallback when private portraits cannot be renewed. */ }
     }
-    const next = ((personResult.data ?? []) as Omit<FamilyMapPerson, 'location' | 'photo' | 'location_source'>[]).map(person => {
+    const next = ((personResult.data ?? []).filter((person) => !previewingMember || person.moderation_status === 'approved') as Omit<FamilyMapPerson, 'location' | 'photo' | 'location_source'>[]).map(person => {
       const events = eventMap.get(person.id) ?? []
       const hasDeath = events.some(event => ['death', 'deat'].includes(event.event_type.toLocaleLowerCase()))
       // This display-only classification intentionally leaves imported and privacy-sensitive source fields untouched.
@@ -90,7 +94,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
     })
     setPeople(next)
     setLoading(false)
-  }, [client, familyId, isAdmin])
+  }, [client, familyId, isAdmin, previewingMember])
 
   useEffect(() => { void load() }, [load])
   useEffect(() => {

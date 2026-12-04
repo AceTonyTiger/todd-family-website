@@ -69,6 +69,12 @@ export function FamilyHistory({ onHome, onPersonSelect, editorOnly = false }: { 
 
   const load = useCallback(async () => {
     if (!client || !familyId) { setLoading(false); return false }
+    if (!admin && !editorOnly) {
+      setRecord(null)
+      setLoading(false)
+      setError('Family History remains available to administrators only.')
+      return false
+    }
     setLoading(true)
     setError('')
     try {
@@ -130,7 +136,7 @@ export function FamilyHistory({ onHome, onPersonSelect, editorOnly = false }: { 
       setLoading(false)
       return false
     }
-  }, [client, familyId, editorOnly])
+  }, [client, familyId, editorOnly, admin])
 
   useEffect(() => { void load() }, [load])
   const nameById = useMemo(() => new Map(people.map((person) => [person.id, personName(person)])), [people])

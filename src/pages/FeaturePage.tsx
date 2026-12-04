@@ -18,6 +18,7 @@ export function FeaturePage({ id, onHome }: { id: string; onHome: () => void }) 
   const { client, membership, user } = useAuth()
   const { actualRole, effectiveRole } = useViewAs()
   const admin = actualRole === 'administrator' && effectiveRole === 'administrator'
+  const previewingMember = actualRole === 'administrator' && effectiveRole !== 'administrator'
   const [rows,setRows] = useState<Content[]>([])
   const [people,setPeople] = useState<PersonLink[]>([])
   const [media,setMedia] = useState<PhotoLink[]>([])
@@ -38,21 +39,32 @@ export function FeaturePage({ id, onHome }: { id: string; onHome: () => void }) 
     setLoading(true); setError('')
     const [contentResult,peopleResult,mediaResult,timelineResult] = await Promise.all([
       client.from('family_site_content').select('id,feature_key,title,description,body,event_date,event_date_text,event_date_precision,place_text,sensitivity,moderation_status,created_at,family_site_content_people(family_member_id),family_site_content_media(media_id)').eq('family_id',familyId).eq('feature_key',id).order('event_date',{ascending:false,nullsFirst:false}).order('created_at',{ascending:false}),
-      client.from('family_members').select('id,given_names,surname').eq('family_id',familyId).order('surname').order('given_names'),
+      client.from('family_members').select('id,given_names,surname,moderation_status').eq('family_id',familyId).order('surname').order('given_names'),
       client.from('family_media_references').select('id,title,media_kind,object_path,thumbnail_object_path').eq('family_id',familyId).eq('media_kind','photo').order('created_at',{ascending:false}),
-      id === 'timeline' ? client.from('family_events').select('id,title,event_type,event_date,event_date_end,event_date_text,event_date_precision,place_text,description,family_event_people(family_member_id)').eq('family_id',familyId).order('event_date',{ascending:false,nullsFirst:false}) : Promise.resolve({ data: [], error: null }),
+      id === 'timeline' ? client.from('family_events').select('id,title,event_type,event_date,event_date_end,event_date_text,event_date_precision,place_text,description,sensitivity,moderation_status,family_event_people(family_member_id)').eq('family_id',familyId).order('event_date',{ascending:false,nullsFirst:false}) : Promise.resolve({ data: [], error: null }),
     ])
     if(contentResult.error || peopleResult.error || mediaResult.error) { setError('This private section could not be loaded. Check the local database migration and your active membership.'); setLoading(false); return }
-    const content = (contentResult.data??[]) as unknown as Content[]
-    setRows(content); setPeople((peopleResult.data??[]) as PersonLink[])
-    setTimelineEvents((timelineResult.data ?? []) as unknown as TimelineEvent[])
+    const visiblePeople = (peopleResult.data ?? []).filter((person: any) => !previewingMember || person.moderation_status === 'approved') as PersonLink[]
+    const visiblePersonIds = new Set(visiblePeople.map((person) => person.id))
+    const content = ((contentResult.data??[]) as unknown as Content[]).filter((row) => !previewingMember || (
+      row.moderation_status === 'approved' && row.sensitivity === 'general'
+      && !/\d/.test(row.place_text ?? '')
+    )).map((row) => previewingMember ? ({
+      ...row,
+      family_site_content_people: row.family_site_content_people.filter((link) => visiblePersonIds.has(link.family_member_id)),
+    }) : row)
+    setRows(content); setPeople(visiblePeople)
+    setTimelineEvents((timelineResult.data ?? []).filter((event: any) => !previewingMember || (
+      event.moderation_status === 'approved' && event.sensitivity === 'general' && !/\d/.test(event.place_text ?? '')
+      && event.family_event_people.every((link: { family_member_id: string }) => visiblePersonIds.has(link.family_member_id))
+    )).map((event: any) => ({ ...event, family_event_people: event.family_event_people.filter((link: { family_member_id: string }) => visiblePersonIds.has(link.family_member_id)) })) as unknown as TimelineEvent[])
     const photoRows = (mediaResult.data??[]) as Media[]
     try {
       const signed = photoRows.length ? await createFamilyMediaPreviewUrlMaps(client,familyId,photoRows.map(row=>row.id)) : { originalUrls: {}, thumbnailUrls: {} }
       setMedia(photoRows.flatMap(row=>{const url=signed.thumbnailUrls[row.id]??signed.originalUrls[row.id];return url?[{id:row.id,title:row.title,url}]:[]}))
     } catch { setMedia([]) }
     setLoading(false)
-  },[client,familyId,id,feature])
+  },[client,familyId,id,feature,previewingMember])
   useEffect(()=>{void load()},[load])
   if (!feature) return <section className="feature-page"><p className="eyebrow">A blank page</p><h1>We couldn't find that page.</h1><button className="primary-button" onClick={onHome}>Return home</button></section>
   const reset=()=>{setEditId('');setForm(empty);setFormOpen(false);setError('');setStatus('')}

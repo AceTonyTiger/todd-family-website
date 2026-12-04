@@ -36,6 +36,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
   const [error, setError] = useState('')
   const familyId = membership?.family_id
   const isAdmin = actualRole === 'administrator' && effectiveRole === 'administrator'
+  const previewingMember = actualRole === 'administrator' && effectiveRole !== 'administrator'
   const onPersonClickRef = useRef(onPersonClick)
   onPersonClickRef.current = onPersonClick
 
@@ -44,17 +45,30 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
     setLoading(true); setError('')
     const [mediaResult, peopleResult, eventResult, locationResult, albumResult, reviewResult] = await Promise.all([
       client.from('family_media_references').select('id,media_kind,title,description,historical_story,object_path,bucket_id,thumbnail_object_path,external_video_url,sensitivity,original_filename,captured_date,captured_date_text,captured_date_precision,location_id,album_id,family_media_people(family_member_id),family_media_events(event_id),family_media_unidentified_people(id)').eq('family_id', familyId).order('created_at', { ascending: false }),
-      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names').eq('family_id', familyId).order('surname').order('given_names'),
-      client.from('family_events').select('id,title,event_type,event_date,event_date_text').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
-      client.from('family_locations').select('id,label,place_text').eq('family_id', familyId).order('label'),
+      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
+      client.from('family_events').select('id,title,event_type,event_date,event_date_text,place_text,sensitivity,moderation_status').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
+      client.from('family_locations').select('id,label,place_text,address_display_mode,display_address,moderation_status').eq('family_id', familyId).order('label'),
       client.from('family_media_albums').select('id,title,description').eq('family_id', familyId).order('title'),
       isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id').eq('family_id', familyId).eq('review_status', 'needs_review').order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     ])
     if (mediaResult.error || peopleResult.error || eventResult.error || locationResult.error || albumResult.error || reviewResult.error) {
       setError('The private local media records are unavailable. Check the local Supabase stack and family permissions.'); setLoading(false); return
     }
-    const mediaRows = (mediaResult.data ?? []) as MediaRow[]
-    const people = (peopleResult.data ?? []) as MemberRow[]
+    const people = (peopleResult.data ?? []).filter((person: any) => !previewingMember || person.moderation_status === 'approved') as MemberRow[]
+    const visiblePersonIds = new Set(people.map((person) => person.id))
+    const visibleEvents = (eventResult.data ?? []).filter((event: any) => !previewingMember || (
+      event.moderation_status === 'approved' && event.sensitivity === 'general' && !/\d/.test(event.place_text ?? '')
+    ))
+    const visibleEventIds = new Set(visibleEvents.map((event: any) => event.id))
+    const visibleLocations = (locationResult.data ?? []).filter((location: any) => !previewingMember || (
+      location.moderation_status === 'approved' && location.address_display_mode !== 'full_address' && location.display_address == null
+    ))
+    const mediaRows = ((mediaResult.data ?? []) as MediaRow[]).map((row) => previewingMember ? ({
+      ...row,
+      family_media_people: row.family_media_people.filter((link) => visiblePersonIds.has(link.family_member_id)),
+      family_media_events: row.family_media_events.filter((link) => visibleEventIds.has(link.event_id)),
+      family_media_unidentified_people: [],
+    }) : row)
     const nameById = new Map(people.map((person) => [person.id, displayName(person)]))
     try {
       const thumbnailUrls: Record<string, string> = {}
@@ -66,7 +80,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         const year = row.captured_date ? Number(row.captured_date.slice(0, 4)) : undefined
         const precision: 'approximate' | 'unknown' | 'exact' = row.captured_date_precision === 'approximate' ? 'approximate' : row.captured_date_precision === 'unknown' ? 'unknown' : 'exact'
         const dateLabel = row.captured_date_text || (row.captured_date ? (precision === 'approximate' ? `c. ${year}` : precision === 'exact' ? row.captured_date.slice(0, 10) : 'Date unknown') : 'Date unknown')
-        const linkedLocation = locationResult.data?.find((location: any) => location.id === row.location_id)
+        const linkedLocation = visibleLocations.find((location: any) => location.id === row.location_id)
         return {
           id: row.id, kind: row.media_kind, title: row.title || 'Untitled archive item', description: row.description,
           image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, alt: row.title || 'Private family archive media', albumId: row.album_id ?? '', dateLabel,
@@ -81,8 +95,8 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         items,
         albums: albumResult.data ?? [],
         people: people.map((person) => ({ id: person.id, name: displayName(person), searchNames: [...(person.maiden_or_previous_names ?? []), ...(person.alternate_names ?? [])] })),
-        events: (eventResult.data ?? []).map((event: any) => ({ id: event.id, title: event.title, type: event.event_type, dateLabel: event.event_date_text || event.event_date || 'Date unknown' })),
-        locations: (locationResult.data ?? []).map((location: any) => ({ id: location.id, label: location.label, placeText: location.place_text ?? '' })),
+        events: visibleEvents.map((event: any) => ({ id: event.id, title: event.title, type: event.event_type, dateLabel: event.event_date_text || event.event_date || 'Date unknown' })),
+        locations: visibleLocations.map((location: any) => ({ id: location.id, label: location.label, placeText: location.place_text ?? '' })),
         reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id })),
         canEdit: isAdmin,
         onSync: async () => {
@@ -206,7 +220,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
       setError('A private media URL could not be issued. Confirm your active local membership and try again.')
     }
     setLoading(false)
-  }, [client, familyId, isAdmin, user?.id])
+  }, [client, familyId, isAdmin, previewingMember, user?.id])
 
   useEffect(() => { void load() }, [load])
   if (loading && !data) return <main className="media-library-page"><section className="media-library-wrap"><p className="media-loading-label" aria-live="polite">Opening private archive media…</p></section></main>

@@ -17,7 +17,7 @@ const MediaLibrary = lazy(() => import('./pages/ArchiveMediaLibrary').then(({ Ar
 const FamilyHistory = lazy(() => import('./pages/FamilyHistory').then(({ FamilyHistory }) => ({ default: FamilyHistory })))
 const FamilyMap = lazy(() => import('./pages/FamilyMap').then(({ FamilyMap }) => ({ default: FamilyMap })))
 
-type Appearance = { site_title: string; site_subtitle: string; hero_image_path: string; appearance: { welcome_enabled?: boolean; welcome_media_ids?: string[]; welcome_music_enabled?: boolean; welcome_music_media_id?: string; welcome_music_volume?: number } }
+type Appearance = { site_title: string; site_subtitle: string; hero_image_path: string; appearance: { default_tree_person_id?: string; welcome_enabled?: boolean; welcome_media_ids?: string[]; welcome_music_enabled?: boolean; welcome_music_media_id?: string; welcome_music_volume?: number } }
 const defaultAppearance: Appearance = { site_title: SITE_BRAND_NAME, site_subtitle: SITE_BRAND_SUBTITLE, hero_image_path: '/images/highlands-dawn.jpg', appearance: {} }
 const knownPages = new Set(['home', 'family-tree', 'family-members', 'family-map', 'family-profile', 'photo-albums', 'home-movies', 'administration', 'family-history', 'remembering', 'family-stories', 'historical-archive', 'family-recipes', 'family-events', 'noticeboard', 'personal-scrapbooks', 'timeline', 'family-statistics', 'time-capsule'])
 function routeFromLocation() {
@@ -158,6 +158,12 @@ function PrivateFamilyLayout() {
     return () => { cancelled = true }
   }, [client, membership?.family_id])
 
+  useEffect(() => {
+    if (settingsReady && current === 'family-tree' && appearance.appearance.default_tree_person_id) {
+      setSelectedPersonId(appearance.appearance.default_tree_person_id)
+    }
+  }, [settingsReady, current, appearance.appearance.default_tree_person_id])
+
   useLayoutEffect(() => {
     if (!settingsReady || !membership || !user) return
     let alreadySeen = false
@@ -190,6 +196,7 @@ function PrivateFamilyLayout() {
     window.history.replaceState({ ...(window.history.state ?? {}), toddFamily: true, route: current, person: selectedPersonId, scrollY: window.scrollY }, '', window.location.href)
     window.history.pushState({ toddFamily: true, route: id, person: targetPerson, previousRoute: current, scrollY: 0 }, '', routeUrl(id, targetPerson))
     setCurrent(id)
+    if (id === 'family-tree') setSelectedPersonId(appearance.appearance.default_tree_person_id ?? '')
     if (id === 'family-profile') setSelectedPersonId(targetPerson)
     if (id !== 'photo-albums' && id !== 'home-movies') setSelectedMediaQueueIds([])
     if (id !== 'family-profile') requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'instant' }))
