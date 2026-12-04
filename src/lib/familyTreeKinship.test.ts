@@ -33,6 +33,21 @@ describe('canonical family tree identities and kinship labels', () => {
     expect(units.find((unit) => unit.parents.includes('p-c'))?.children).toEqual(['child-c'])
   })
 
+  it('assigns distinct stable IDs when member-safe family rows omit GEDCOM XREFs', () => {
+    const units = mergeCanonicalFamilyUnits([
+      { parents: ['parent-a', 'parent-b'], children: ['focus'] },
+      { parents: ['focus', 'partner'], children: ['child'] },
+      { parents: ['grandparent-a', 'grandparent-b'], children: ['parent-a'] },
+    ])
+    expect(units.map((unit) => unit.id)).toEqual([
+      'family:parent-a|parent-b',
+      'family:focus|partner',
+      'family:grandparent-a|grandparent-b',
+    ])
+    expect(units.every((unit) => unit.id.length > 0)).toBe(true)
+    expect(units.every((unit) => unit.sourceXrefs.length === 0)).toBe(true)
+  })
+
   it('labels parent, child, spouse, full and half sibling, grandparents, aunt/uncle, niece/nephew, cousin, and descendants from edges', () => {
     const labels = calculateKinshipLabels(people, [], groups, 'focus')
     expect(labels.get('focus')).toBe('Starting Person')

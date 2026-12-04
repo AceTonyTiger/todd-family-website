@@ -14,7 +14,7 @@ import { maritalStatusForPair, type MaritalEventDate, type MaritalStatus } from 
 type Person = { id: string; given_names: string; surname: string; maiden_or_previous_names: string[]; alternate_names: string[]; birth_date: string | null; birth_date_end?: string | null; birth_date_text: string | null; birth_date_precision: string; death_date: string | null; death_date_end?: string | null; death_date_text: string | null; death_date_precision: string; living_status: string; biography: string; sensitivity: string; moderation_status: string; residence_location_id?: string | null; source_sex?: 'M'|'F'|'U' }
 type Residence = { id: string; label: string; place_text?: string | null; region: string | null; country: string | null; latitude: number | null; longitude: number | null; sensitivity: string; moderation_status: string; location_kind: string; address_display_mode: 'town_country' | 'full_address'; display_address: string | null; privateAddress?: Pick<ResidenceDraft, 'addressLine1'|'addressLine2'|'street'|'houseNumber'|'postcode'|'formattedAddress'|'latitude'|'longitude'> }
 type Relation = { id: string; person_1_id: string | null; person_2_id: string; relationship_type: string; confidence: string; start_date?: string | null; end_date?: string | null; start_date_text?: string | null; end_date_text?: string | null; created_at?: string }
-type SourceFamilyGroup = { xref: string; parents: string[]; children: string[]; marriage?: MaritalEventDate | null; divorce?: MaritalEventDate | null; separation?: MaritalEventDate | null }
+type SourceFamilyGroup = { xref?: string; parents: string[]; children: string[]; marriage?: MaritalEventDate | null; divorce?: MaritalEventDate | null; separation?: MaritalEventDate | null }
 type Event = { id: string; event_type: string; title: string; event_date: string | null; event_date_end: string | null; event_date_text: string | null; event_date_precision: string; place_text: string | null; description: string; family_event_people: Array<{ family_member_id: string; role: string }> }
 type ImportHistory = { id: string; source_filename: string; status: string; created_at: string; summary?: Record<string, unknown> }
 type ImportDuplicate = { xref: string; candidates: Array<{ id: string; given_names: string; surname: string; birth_date: string | null }> }
@@ -647,7 +647,12 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     const validPersonIds = new Set(peopleById.keys())
     for (const group of mergeCanonicalFamilyUnits(sourceFamilyGroups, validPersonIds)) {
       const records = sourceFamilyGroups.filter((item) => item.parents.slice().sort().join('|') === group.parents.join('|'))
-      grouped.set(`family:${group.parents.join('|')}`, { id: group.sourceXrefs.join('+'), parents: group.parents, children: group.children.sort(birthOrder), marriages: records.flatMap((item) => item.marriage ? [item.marriage] : []), divorces: records.flatMap((item) => item.divorce ? [item.divorce] : []), separations: records.flatMap((item) => item.separation ? [item.separation] : []) })
+      // Member RPC responses intentionally omit raw GEDCOM XREFs. Family-unit
+      // identity must therefore come from the mapped profile IDs, which are
+      // shared across administrator and member responses. Using sourceXrefs
+      // here made every member unit's ID empty, so traversal treated all
+      // descendants as already placed and rendered only the starting parents.
+      grouped.set(`family:${group.parents.join('|')}`, { id: group.id, parents: group.parents, children: group.children.sort(birthOrder), marriages: records.flatMap((item) => item.marriage ? [item.marriage] : []), divorces: records.flatMap((item) => item.divorce ? [item.divorce] : []), separations: records.flatMap((item) => item.separation ? [item.separation] : []) })
     }
     const inSource = (child: string, parent: string) => sourceFamilyGroups.some((group) => group.children.includes(child) && group.parents.includes(parent))
     const relationshipChildren = new Map<string, string[]>()
