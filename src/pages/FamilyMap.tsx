@@ -60,6 +60,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
     const privateByLocation = new Map((privateLocationResult.data ?? []).map((detail) => [detail.location_id, detail]))
     const visibleLocations = (locationResult.data ?? []).filter((location) => !previewingMember || (
       location.moderation_status === 'approved' && location.address_display_mode !== 'full_address' && location.display_address == null
+      && !/\d/.test(location.label ?? '') && !/\d/.test(location.place_text ?? '')
     ))
     const locationsRows = (visibleLocations as FamilyMapLocation[]).map((location) => {
       const detail = privateByLocation.get(location.id)
@@ -68,7 +69,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
     const locationById = new Map(locationsRows.map(location => [location.id, location]))
     const eventMap = new Map<string, FamilyMapEvent[]>()
     if (!eventResult.error && !linkResult.error) {
-      const eventById = new Map((eventResult.data ?? []).filter((row) => !previewingMember || (row.moderation_status === 'approved' && row.sensitivity === 'general')).map(row => [row.id, row]))
+      const eventById = new Map((eventResult.data ?? []).filter((row) => !previewingMember || (row.moderation_status === 'approved' && row.sensitivity === 'general' && !/\d/.test(row.place_text ?? ''))).map(row => [row.id, row]))
       for (const link of linkResult.data ?? []) {
         const event = eventById.get(link.event_id)
         if (!event) continue

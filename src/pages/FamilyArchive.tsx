@@ -12,7 +12,7 @@ import { calculateKinshipLabels, mergeCanonicalFamilyUnits } from '../lib/family
 import { maritalStatusForPair, type MaritalEventDate, type MaritalStatus } from '../lib/maritalStatus'
 
 type Person = { id: string; given_names: string; surname: string; maiden_or_previous_names: string[]; alternate_names: string[]; birth_date: string | null; birth_date_end?: string | null; birth_date_text: string | null; birth_date_precision: string; death_date: string | null; death_date_end?: string | null; death_date_text: string | null; death_date_precision: string; living_status: string; biography: string; sensitivity: string; moderation_status: string; residence_location_id?: string | null; source_sex?: 'M'|'F'|'U' }
-type Residence = { id: string; label: string; region: string | null; country: string | null; latitude: number | null; longitude: number | null; sensitivity: string; moderation_status: string; location_kind: string; address_display_mode: 'town_country' | 'full_address'; display_address: string | null; privateAddress?: Pick<ResidenceDraft, 'addressLine1'|'addressLine2'|'street'|'houseNumber'|'postcode'|'formattedAddress'|'latitude'|'longitude'> }
+type Residence = { id: string; label: string; place_text?: string | null; region: string | null; country: string | null; latitude: number | null; longitude: number | null; sensitivity: string; moderation_status: string; location_kind: string; address_display_mode: 'town_country' | 'full_address'; display_address: string | null; privateAddress?: Pick<ResidenceDraft, 'addressLine1'|'addressLine2'|'street'|'houseNumber'|'postcode'|'formattedAddress'|'latitude'|'longitude'> }
 type Relation = { id: string; person_1_id: string | null; person_2_id: string; relationship_type: string; confidence: string; start_date?: string | null; end_date?: string | null; start_date_text?: string | null; end_date_text?: string | null; created_at?: string }
 type SourceFamilyGroup = { xref: string; parents: string[]; children: string[]; marriage?: MaritalEventDate | null; divorce?: MaritalEventDate | null; separation?: MaritalEventDate | null }
 type Event = { id: string; event_type: string; title: string; event_date: string | null; event_date_end: string | null; event_date_text: string | null; event_date_precision: string; place_text: string | null; description: string; family_event_people: Array<{ family_member_id: string; role: string }> }
@@ -155,7 +155,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       client.from('family_relationships').select('id,person_1_id,person_2_id,relationship_type,confidence,start_date,end_date,start_date_text,end_date_text,created_at,moderation_status').eq('family_id', familyId),
       client.from('family_member_profile_media').select('family_member_id,media_id').eq('family_id', familyId),
       client.from('family_media_people').select('family_member_id,media_id,family_media_references!inner(media_kind)').eq('family_id', familyId),
-      client.from('family_locations').select('id,label,region,country,latitude,longitude,sensitivity,moderation_status,location_kind,address_display_mode,display_address').eq('family_id', familyId).eq('location_kind', 'residence').order('label'),
+      client.from('family_locations').select('id,label,place_text,region,country,latitude,longitude,sensitivity,moderation_status,location_kind,address_display_mode,display_address').eq('family_id', familyId).eq('location_kind', 'residence').order('label'),
       isAdmin ? client.from('family_location_private_details').select('location_id,formatted_address,address_line1,address_line2,street,house_number,postcode,exact_latitude,exact_longitude').eq('family_id', familyId) : Promise.resolve({ data: [], error: null }),
       client.rpc('get_family_tree_source_layout', { p_family_id: familyId }),
     ])
@@ -170,6 +170,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       ))
       const approvedResidenceRows = (residenceResult.data ?? []).filter((place) => !previewingMember || (
         place.moderation_status === 'approved' && place.address_display_mode !== 'full_address' && place.display_address == null
+        && !/\d/.test(place.label ?? '') && !/\d/.test(place.place_text ?? '')
       ))
       const loadedPeople = approvedMemberRows as Person[]
       const safeLayout = sourceLayout as { groups?: SourceFamilyGroup[]; sex_by_person?: Record<string, string> } | null

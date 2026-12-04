@@ -62,6 +62,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
     const visibleEventIds = new Set(visibleEvents.map((event: any) => event.id))
     const visibleLocations = (locationResult.data ?? []).filter((location: any) => !previewingMember || (
       location.moderation_status === 'approved' && location.address_display_mode !== 'full_address' && location.display_address == null
+      && !/\d/.test(location.label ?? '') && !/\d/.test(location.place_text ?? '')
     ))
     const mediaRows = ((mediaResult.data ?? []) as MediaRow[]).map((row) => previewingMember ? ({
       ...row,
