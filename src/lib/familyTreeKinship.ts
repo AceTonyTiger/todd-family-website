@@ -1,6 +1,6 @@
 export type KinshipPerson = { id: string; source_sex?: 'M' | 'F' | 'U' }
 export type KinshipRelationship = { person_1_id: string | null; person_2_id: string; relationship_type: string }
-export type KinshipFamilyGroup = { xref: string; parents: string[]; children: string[] }
+export type KinshipFamilyGroup = { xref?: string; parents: string[]; children: string[] }
 export type CanonicalFamilyUnit = { id: string; parents: string[]; children: string[]; sourceXrefs: string[] }
 
 const parentTypes = new Set(['parent', 'step_parent', 'adoptive_parent', 'guardian'])
@@ -20,11 +20,11 @@ export function mergeCanonicalFamilyUnits(groups: KinshipFamilyGroup[], validPer
     const key = parents.join('|')
     const current = merged.get(key)
     if (!current) {
-      merged.set(key, { id: `family:${key}`, parents, children, sourceXrefs: [group.xref] })
+      merged.set(key, { id: `family:${key}`, parents, children, sourceXrefs: group.xref ? [group.xref] : [] })
       continue
     }
     current.children = [...new Set([...current.children, ...children])].sort()
-    current.sourceXrefs = [...new Set([...current.sourceXrefs, group.xref])].sort()
+    if (group.xref) current.sourceXrefs = [...new Set([...current.sourceXrefs, group.xref])].sort()
   }
   return [...merged.values()]
 }
