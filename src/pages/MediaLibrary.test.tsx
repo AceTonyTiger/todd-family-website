@@ -181,4 +181,30 @@ describe('synthetic media library', () => {
     fireEvent.click(screen.getByRole('button', { name: /clear filters/i }))
     expect(screen.getByText('8 items')).toBeInTheDocument()
   })
+  it('groups Finder tags by photograph and exposes confirmation controls with disambiguated people', async () => {
+    const photo = { ...demoMediaItems[0], id: 'photo-review-fixture', originalFilename: 'sample-photo.jpg', people: ['Morgan Example'], personIds: ['person-1'] }
+    const assign = vi.fn(async () => undefined)
+    const ignore = vi.fn(async () => undefined)
+    const archive = {
+      items: [photo], albums: [], people: [
+        { id: 'person-1', name: 'Morgan Example', searchNames: [], birthYear: 1940 },
+        { id: 'person-2', name: 'Morgan Example', searchNames: ['Morgan Alternate'], birthYear: 1972 },
+      ], events: [], locations: [], canEdit: true, reviews: [
+        { id: 'tag-1', tag: 'family group', type: 'person', candidates: 2, candidateIds: ['person-1','person-2'], mediaId: photo.id, status: 'needs_review' },
+        { id: 'tag-2', tag: 'garden', type: 'unknown', candidates: 0, candidateIds: [], mediaId: photo.id, status: 'needs_review' },
+      ],
+      onSync: vi.fn(), onPersonClick: vi.fn(), onUpdate: vi.fn(), onTogglePerson: vi.fn(), onToggleEvent: vi.fn(), onSetUnidentified: vi.fn(), onSetProfilePicture: vi.fn(), onCreateAlbum: vi.fn(), onAssignAlbum: vi.fn(), onResolveTag: assign, onIgnoreTag: ignore, onRefreshPreview: vi.fn(async () => photo.image), onRefreshOriginal: vi.fn(async () => photo.image),
+    } as unknown as ArchiveMediaData
+    render(<MediaLibrary items={[photo]} archive={archive} />)
+    expect(screen.getByRole('heading', { name: 'Photo Albums — Tag Review' })).toBeInTheDocument()
+    expect(screen.getAllByText('sample-photo.jpg')).toHaveLength(1)
+    expect(screen.getByText('family group')).toBeInTheDocument()
+    expect(screen.getByText('garden')).toBeInTheDocument()
+    const selector = screen.getByLabelText('Family member for family group')
+    expect(within(selector).getByRole('option', { name: /b. 1940/ })).toBeInTheDocument()
+    expect(within(selector).getByRole('option', { name: /b. 1972/ })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Assign Person' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Remove Tag' })).toHaveLength(2)
+  })
+
 })
