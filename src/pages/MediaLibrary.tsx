@@ -11,10 +11,10 @@ type LoadState = 'loading' | 'error' | 'ready'
 export type ArchiveMediaData = {
   items: MediaItem[]
   albums: MediaAlbum[]
-  people: Array<{ id: string; name: string; searchNames: string[] }>
+  people: Array<{ id: string; name: string; searchNames: string[]; birthYear?: number | null }>
   events: Array<{ id: string; title: string; type: string; dateLabel: string }>
   locations: Array<{ id: string; label: string; placeText: string }>
-  reviews: Array<{ id: string; tag: string; type: string; candidates: number; candidateIds: string[]; mediaId: string }>
+  reviews: Array<{ id: string; tag: string; type: string; candidates: number; candidateIds: string[]; mediaId: string; status: 'needs_review' | 'resolved' | 'ignored'; matchedPersonId?: string | null }>
   canEdit: boolean
   onSync: () => Promise<LocalArchiveSyncSummary>
   onPersonClick: (id: string) => void
@@ -109,8 +109,8 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   const [tagSearch, setTagSearch] = useState('')
   const [tagTargets, setTagTargets] = useState<Record<string, string>>({})
   const [expandedTagMediaId, setExpandedTagMediaId] = useState<string | null>(null)
-  const [tagReviewExpanded, setTagReviewExpanded] = useState(false)
-  const [reviewLimit, setReviewLimit] = useState(10)
+  const [reviewLimit, setReviewLimit] = useState(40)
+  const [reviewFilter, setReviewFilter] = useState<'unresolved' | 'partial' | 'completed'>('unresolved')
   const [reviewRows, setReviewRows] = useState(archive?.reviews ?? [])
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const viewerElementRef = useRef<HTMLElement>(null)
@@ -372,7 +372,7 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     if (!targetId || selectedType !== type) { setEditError('Choose a record to link this Finder tag to.'); return }
     try {
       await archive.onResolveTag(review.id, type, targetId)
-      setReviewRows((current) => current.filter((row) => row.id !== review.id))
+      setReviewRows((current) => current.map((row) => row.id === review.id ? { ...row, status: 'resolved' } : row))
       if (type === 'person') {
         const person = archive.people.find((entry) => entry.id === targetId)
         if (person) setMedia((current) => current.map((item) => item.id === review.mediaId ? { ...item, people: item.people.includes(person.name) ? item.people : [...item.people, person.name], personIds: [...(item.personIds ?? []), targetId] } : item))
@@ -487,7 +487,58 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
               </article>)}
             </div>}
       </section>
-      {archive?.canEdit && reviewRows.length > 0 && <section className="media-tag-review" aria-labelledby="tag-review-title"><p className="eyebrow">Finder tags · administrator review</p><h2 id="tag-review-title">Unresolved photograph tags <span>{reviewRows.length}</span></h2><p>Original Finder text is preserved. Review the photograph and possible matches; no uncertain identity is linked automatically.</p><button type="button" className="media-tag-review-toggle" aria-expanded={tagReviewExpanded} onClick={() => setTagReviewExpanded((value) => !value)}>{tagReviewExpanded ? 'Close tag review' : 'Review unmatched tags'}</button>{tagReviewExpanded && <><ul>{reviewRows.slice(0, reviewLimit).map((review) => { const item = media.find((entry) => entry.id === review.mediaId); const suggested = archive.people.filter((person) => review.candidateIds.includes(person.id)); return <li className="media-tag-review-item" key={review.id}><button className="tag-review-thumbnail" type="button" onClick={() => openMedia(review.mediaId)} aria-label={`View photograph for tag ${review.tag}`}>{item?.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" decoding="async" onError={() => void refreshPreview(item.id)} /> : <span>▧</span>}</button><div className="tag-review-copy"><strong>{review.tag}</strong><span>{review.type === 'person' ? review.candidates > 1 ? `${review.candidates} possible family member matches` : 'No exact family member match' : review.type === 'event' ? 'No exact event match' : review.type === 'location' ? 'No exact location match' : 'Unmatched Finder tag'}</span>{suggested.length > 0 && <small>Suggested records: {suggested.map((person) => person.name).join(', ')}</small>}</div><label><select aria-label={`Resolve Finder tag ${review.tag}`} value={tagTargets[review.id] ?? ''} onChange={(event) => setTagTargets((current) => ({ ...current, [review.id]: event.target.value }))}><option value="">Leave unresolved / choose…</option>{suggested.length > 0 && <optgroup label="Suggested family members">{suggested.map((person) => <option key={person.id} value={`person:${person.id}`}>{person.name}</option>)}</optgroup>}<optgroup label="All family members">{archive.people.map((person) => <option key={person.id} value={`person:${person.id}`}>{person.name}{person.searchNames.length ? ` · ${person.searchNames.join(', ')}` : ''}</option>)}</optgroup><optgroup label="Events">{archive.events.map((event) => <option key={event.id} value={`event:${event.id}`}>{event.title}</option>)}</optgroup><optgroup label="Locations">{archive.locations.map((location) => <option key={location.id} value={`location:${location.id}`}>{location.label}</option>)}</optgroup></select></label><button type="button" disabled={!tagTargets[review.id]} onClick={() => { const [type, id] = (tagTargets[review.id] ?? '').split(':'); if (id && ['person','event','location'].includes(type)) void resolveReview(review, type as 'person'|'event'|'location') }}>Link</button><button type="button" onClick={() => void archive.onIgnoreTag(review.id).then(() => setReviewRows((current) => current.filter((row) => row.id !== review.id))).catch((error: Error) => setEditError(error.message))}>Ignore</button></li> })}</ul>{reviewRows.length > reviewLimit && <button type="button" className="media-tag-review-toggle" onClick={() => setReviewLimit((current) => current + 10)}>Load next {Math.min(10, reviewRows.length - reviewLimit)} unmatched tags</button>}</>}</section>}
+      {archive?.canEdit && reviewRows.length > 0 && (() => {
+        const groups = new Map<string, typeof reviewRows>()
+        for (const row of reviewRows) groups.set(row.mediaId, [...(groups.get(row.mediaId) ?? []), row])
+        const allGroups = [...groups.entries()].map(([mediaId, rows]) => ({ mediaId, rows, item: media.find((entry) => entry.id === mediaId) }))
+          .filter((group) => group.item?.kind === 'photo')
+        const awaiting = allGroups.filter((group) => group.rows.some((row) => row.status === 'needs_review'))
+        const remainingTags = reviewRows.filter((row) => row.status === 'needs_review').length
+        const filtered = allGroups.filter((group) => {
+          const pending = group.rows.some((row) => row.status === 'needs_review')
+          const done = group.rows.every((row) => row.status !== 'needs_review')
+          const partial = pending && group.rows.some((row) => row.status === 'resolved')
+          return reviewFilter === 'unresolved' ? pending && !partial : reviewFilter === 'partial' ? partial : done
+        })
+        return <section className="media-tag-review" aria-labelledby="tag-review-title">
+          <div className="tag-review-heading"><div><p className="eyebrow">Finder tags · administrator review</p><h2 id="tag-review-title">Photo Albums — Tag Review</h2><p>Each photograph appears once. Confirm suggested identities manually; unresolved tags stay in the review queue.</p></div><div className="tag-review-counts"><strong>{awaiting.length}</strong><span>photographs awaiting review</span><strong>{remainingTags}</strong><span>unresolved tags remaining</span></div></div>
+          <div className="tag-review-filters" role="group" aria-label="Filter photographs by tag review status">
+            {([['unresolved','Unresolved'],['partial','Partially matched'],['completed','Completed']] as const).map(([value,label]) => <button key={value} type="button" aria-pressed={reviewFilter === value} onClick={() => setReviewFilter(value)}>{label}<span>{value === 'unresolved' ? awaiting.filter((group) => !group.rows.some((row) => row.status === 'resolved')).length : value === 'partial' ? allGroups.filter((group) => group.rows.some((row) => row.status === 'needs_review') && group.rows.some((row) => row.status === 'resolved')).length : allGroups.filter((group) => group.rows.every((row) => row.status !== 'needs_review')).length}</span></button>)}
+          </div>
+          <div className="tag-review-list">{filtered.slice(0, reviewLimit).map(({ mediaId, rows, item }) => {
+            if (!item) return null
+            const pendingRows = rows.filter((row) => row.status === 'needs_review')
+            const assignedNames = item.people.length ? item.people.join(', ') : 'No family members linked yet'
+            return <article className="tag-review-photo" key={mediaId}>
+              <button className="tag-review-photo-thumb" type="button" onClick={() => openMedia(mediaId)} aria-label={`Enlarge ${item.originalFilename || item.title}`}>
+                {item.thumbnail || item.image ? <img src={item.thumbnail || item.image} alt="" loading="lazy" decoding="async" onError={() => void refreshPreview(mediaId)} /> : <span>Photograph</span>}
+              </button>
+              <div className="tag-review-photo-main">
+                <header><div><h3>{item.originalFilename || item.title}</h3><p>{item.title}</p></div><span className={`tag-review-status ${pendingRows.length ? rows.some((row) => row.status === 'resolved') ? 'partial' : 'pending' : 'done'}`}>{pendingRows.length ? rows.some((row) => row.status === 'resolved') ? 'Partially matched' : 'Unresolved' : 'Completed'}</span></header>
+                <dl><div><dt>Existing Finder tags</dt><dd>{rows.map((row) => row.tag).join(' · ') || 'None recorded'}</dd></div><div><dt>Linked family members</dt><dd>{assignedNames}</dd></div></dl>
+                <div className="tag-review-tag-list">{rows.map((review) => {
+                  const suggested = archive.people.filter((person) => review.candidateIds.includes(person.id))
+                  const query = tagSearch.trim().toLocaleLowerCase()
+                  const options = archive.people.filter((person) => `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(query))
+                  return <section className="tag-review-tag" key={review.id}>
+                    <div className="tag-review-tag-copy"><strong>{review.tag}</strong><span>{review.status === 'resolved' ? 'Manually confirmed' : review.status === 'ignored' ? 'Removed from review' : suggested.length ? `Suggested matches: ${suggested.map((person) => person.name + (person.birthYear ? ` (${person.birthYear})` : '')).join(', ')}` : 'No suggested match'}</span></div>
+                    {review.status === 'needs_review' && <div className="tag-review-actions">
+                      <label className="tag-review-search">Search family members<input type="search" value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="Search names or alternate names" /></label>
+                      <label className="tag-review-select">Family member<select aria-label={`Family member for ${review.tag}`} value={tagTargets[review.id] ?? ''} onChange={(event) => setTagTargets((current) => ({ ...current, [review.id]: event.target.value ? `person:${event.target.value}` : '' }))}><option value="">Choose a person…</option>{suggested.length > 0 && <optgroup label="Suggested matches (manual confirmation required)">{suggested.filter((person) => !query || `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(query)).map((person) => <option key={`s-${person.id}`} value={person.id}>{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}</option>)}</optgroup>}<optgroup label="All family members">{options.filter((person) => !suggested.some((match) => match.id === person.id)).map((person) => <option key={person.id} value={person.id}>{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}{person.searchNames.length ? ` · ${person.searchNames.join(', ')}` : ''}</option>)}</optgroup></select></label>
+                      <button type="button" className="tag-review-assign" disabled={!tagTargets[review.id]} onClick={() => void resolveReview(review, 'person')}>Assign Person</button>
+                      <button type="button" className="tag-review-add-person" onClick={() => { setExpandedTagMediaId(mediaId); setTagSearch(''); document.querySelector(`[data-tag-person-tools="${mediaId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }}>Add Another Person</button>
+                      <button type="button" className="tag-review-remove" onClick={() => void archive.onIgnoreTag(review.id).then(() => setReviewRows((current) => current.map((row) => row.id === review.id ? { ...row, status: 'ignored' } : row))).catch((error: Error) => setEditError(error.message))}>Remove Tag</button>
+                      <button type="button" className="tag-review-leave" onClick={() => setTagTargets((current) => ({ ...current, [review.id]: '' }))}>Leave Unresolved</button>
+                    </div>}
+                  </section>
+                })}</div>
+                <div className="tag-review-person-tools" data-tag-person-tools={mediaId}><button type="button" className="media-tag-toggle" aria-expanded={expandedTagMediaId === mediaId} onClick={() => { setExpandedTagMediaId((current) => current === mediaId ? null : mediaId); setTagSearch('') }}>Add another person to this photograph <span>({item.people.length} linked)</span></button>{expandedTagMediaId === mediaId && <div className="tag-review-person-picker"><label>Search family members<input type="search" value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="Search names" /></label>{archive.people.filter((person) => `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(tagSearch.trim().toLocaleLowerCase())).map((person) => <label className="tag-review-person-option" key={person.id}><input type="checkbox" checked={(item.personIds ?? []).includes(person.id)} onChange={() => { const selected = !(item.personIds ?? []).includes(person.id); void archive.onTogglePerson(mediaId, person.id, selected).then(() => setMedia((current) => current.map((entry) => entry.id !== mediaId ? entry : { ...entry, personIds: selected ? [...new Set([...(entry.personIds ?? []), person.id])] : (entry.personIds ?? []).filter((id) => id !== person.id), people: selected ? [...new Set([...entry.people, person.name])] : entry.people.filter((name) => name !== person.name) }))).catch((error: Error) => setEditError(error.message)) }} />{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}</label>)}</div>}</div>
+              </div>
+            </article>
+          })}{filtered.length === 0 && <p className="tag-review-empty">No photographs in this status.</p>}</div>
+          {filtered.length > reviewLimit && <button type="button" className="media-tag-review-toggle" onClick={() => setReviewLimit((current) => current + 40)}>Load more photographs ({filtered.length - reviewLimit} remaining)</button>}
+        </section>
+      })()}
       <p className="media-privacy-note"><span aria-hidden="true">◇</span> {archive ? 'Short edited preview clips and thumbnails use private Supabase Storage. Full-length recordings stay with their approved external provider; archive originals are preserved.' : 'Synthetic preview only. The original family archive has not been accessed; this screen does not upload or save media.'}</p>
     </div>
 
