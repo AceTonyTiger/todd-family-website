@@ -6,7 +6,7 @@ import { syncLocalFamilyArchive } from '../lib/localArchiveSync'
 import { isAllowedEditedVideoPreview, validateExternalVideoUrl } from '../lib/externalVideoLink'
 import { MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
 
-type MemberRow = { id: string; given_names: string; surname: string; maiden_or_previous_names: string[]; alternate_names: string[] }
+type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; maiden_or_previous_names: string[]; alternate_names: string[] }
 type MediaRow = { id: string; media_kind: 'photo' | 'video' | 'audio'; title: string; description: string; historical_story: string; object_path: string | null; bucket_id: string; thumbnail_object_path: string | null; external_video_url: string | null; sensitivity: 'general' | 'sensitive' | 'child'; original_filename: string | null; captured_date: string | null; captured_date_text: string | null; captured_date_precision: string; location_id: string | null; album_id: string | null; family_media_people: Array<{ family_member_id: string }>; family_media_events: Array<{ event_id: string }>; family_media_unidentified_people: Array<{ id: string }> }
 
 function displayName(member: MemberRow) { return `${member.given_names} ${member.surname}`.trim() }
@@ -45,11 +45,11 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
     setLoading(true); setError('')
     const [mediaResult, peopleResult, eventResult, locationResult, albumResult, reviewResult] = await Promise.all([
       client.from('family_media_references').select('id,media_kind,title,description,historical_story,object_path,bucket_id,thumbnail_object_path,external_video_url,sensitivity,original_filename,captured_date,captured_date_text,captured_date_precision,location_id,album_id,family_media_people(family_member_id),family_media_events(event_id),family_media_unidentified_people(id)').eq('family_id', familyId).order('created_at', { ascending: false }),
-      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
+      client.from('family_members').select('id,given_names,surname,birth_date,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
       client.from('family_events').select('id,title,event_type,event_date,event_date_text,place_text,sensitivity,moderation_status').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
       client.from('family_locations').select('id,label,place_text,address_display_mode,display_address,moderation_status').eq('family_id', familyId).order('label'),
       client.from('family_media_albums').select('id,title,description').eq('family_id', familyId).order('title'),
-      isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id').eq('family_id', familyId).eq('review_status', 'needs_review').order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
+      isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id,matched_family_member_id').eq('family_id', familyId).in('review_status', ['needs_review','resolved','ignored']).order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     ])
     if (mediaResult.error || peopleResult.error || eventResult.error || locationResult.error || albumResult.error || reviewResult.error) {
       setError('The private local media records are unavailable. Check the local Supabase stack and family permissions.'); setLoading(false); return
@@ -84,7 +84,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         const linkedLocation = visibleLocations.find((location: any) => location.id === row.location_id)
         return {
           id: row.id, kind: row.media_kind, title: row.title || 'Untitled archive item', description: row.description,
-          image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, alt: row.title || 'Private family archive media', albumId: row.album_id ?? '', dateLabel,
+          image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, originalFilename: row.original_filename ?? undefined, alt: row.title || 'Private family archive media', albumId: row.album_id ?? '', dateLabel,
           datePrecision: precision, year, dateText: row.captured_date_text ?? '', dateValue: row.captured_date ?? '', location: linkedLocation?.label ?? '', people: row.family_media_people.map((link) => nameById.get(link.family_member_id)).filter((name): name is string => Boolean(name)),
           addedAt: '', story: row.historical_story,
           personIds: row.family_media_people.map((link) => link.family_member_id), eventIds: row.family_media_events.map((link) => link.event_id),
@@ -95,10 +95,10 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
       setData({
         items,
         albums: albumResult.data ?? [],
-        people: people.map((person) => ({ id: person.id, name: displayName(person), searchNames: [...(person.maiden_or_previous_names ?? []), ...(person.alternate_names ?? [])] })),
+        people: people.map((person) => ({ id: person.id, name: displayName(person), searchNames: [...(person.maiden_or_previous_names ?? []), ...(person.alternate_names ?? [])], birthYear: person.birth_date ? Number(person.birth_date.slice(0, 4)) : null })),
         events: visibleEvents.map((event: any) => ({ id: event.id, title: event.title, type: event.event_type, dateLabel: event.event_date_text || event.event_date || 'Date unknown' })),
         locations: visibleLocations.map((location: any) => ({ id: location.id, label: location.label, placeText: location.place_text ?? '' })),
-        reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id })),
+        reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id, status: review.review_status, matchedPersonId: review.matched_family_member_id })),
         canEdit: isAdmin,
         onSync: async () => {
           if (!client) throw new Error('The local archive session is unavailable.')
