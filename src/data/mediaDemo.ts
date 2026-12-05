@@ -31,6 +31,7 @@ export type MediaItem = {
   externalVideoUrl?: string
   hasPrivateOriginal?: boolean
   sensitivity?: 'general' | 'sensitive' | 'child'
+  originalFilename?: string
 }
 
 export type MediaAlbum = { id: string; title: string; description: string }
