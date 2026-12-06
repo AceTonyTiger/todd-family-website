@@ -15,6 +15,22 @@ export function validateExternalVideoUrl(value: string): string | null {
   }
 }
 
+/** Convert a Google Drive share page into its embeddable preview URL. */
+export function googleDrivePreviewUrl(value: string): string | null {
+  const safe = validateExternalVideoUrl(value)
+  if (!safe) return null
+  try {
+    const url = new URL(safe)
+    if (!['drive.google.com', 'docs.google.com'].includes(url.hostname.toLowerCase())) return null
+    const match = url.pathname.match(/\/file\/d\/([\w-]+)/)
+    const id = match?.[1] ?? url.searchParams.get('id')
+    if (!id || !/^[\w-]{8,200}$/.test(id)) return null
+    return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`
+  } catch {
+    return null
+  }
+}
+
 export function isAllowedEditedVideoPreview(file: Pick<File, 'name' | 'type' | 'size'>): boolean {
   return file.name.toLowerCase().endsWith('.mp4') && file.type === 'video/mp4' && file.size > 0 && file.size <= MAX_PRIVATE_VIDEO_PREVIEW_BYTES
 }

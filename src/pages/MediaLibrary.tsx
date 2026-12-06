@@ -3,7 +3,7 @@ import { demoMediaAlbums, demoMediaItems, demoMediaPeople, type MediaAlbum, type
 import './media-library.css'
 import type { LocalArchiveSyncSummary } from '../lib/localArchiveSync'
 import { formatArchiveSyncSummary, localArchiveSyncEnabled } from '../lib/localArchiveSync'
-import { isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from '../lib/externalVideoLink'
+import { googleDrivePreviewUrl, isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from '../lib/externalVideoLink'
 
 type LibraryView = 'grid' | 'list'
 type MediaSort = 'newest' | 'oldest' | 'recent' | 'alphabetical'
@@ -29,7 +29,7 @@ export type ArchiveMediaData = {
   onIgnoreTag: (reviewId: string) => Promise<void>
   onRefreshPreview: (mediaId: string) => Promise<string>
   onRefreshOriginal: (mediaId: string) => Promise<string>
-  onCreateExternalVideo?: (input: { title: string; description: string; externalVideoUrl: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; thumbnailMediaId: string; previewFile?: File; sensitivity: string }) => Promise<MediaItem>
+  onCreateExternalVideo?: (input: { title: string; description: string; externalVideoUrl: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; thumbnailMediaId: string; finderTags: string; thumbnailFile?: File; sourceVideoFile?: File; previewFile?: File; sensitivity: string }) => Promise<MediaItem>
 }
 type Props = {
   initialType?: MediaKind | 'all'
@@ -61,6 +61,34 @@ function dateFacet(item: MediaItem) {
   if (item.datePrecision === 'unknown') return 'unknown'
   if (item.datePrecision === 'approximate') return 'approximate'
   return item.year ? `decade:${Math.floor(item.year / 10) * 10}` : 'unknown'
+}
+
+async function makeLocalVideoThumbnail(file: File): Promise<File> {
+  const url = URL.createObjectURL(file)
+  const video = document.createElement('video')
+  video.muted = true; video.preload = 'metadata'; video.src = url
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('timeout')), 15000)
+      video.onloadedmetadata = () => {
+        const frameTime = Number.isFinite(video.duration) && video.duration > 1 ? Math.min(1, video.duration / 2) : 0
+        if (frameTime === 0) { window.clearTimeout(timer); resolve(); return }
+        video.onseeked = () => { window.clearTimeout(timer); resolve() }
+        video.currentTime = frameTime
+      }
+      video.onerror = () => { window.clearTimeout(timer); reject(new Error('decode')) }
+    })
+    if (!video.videoWidth || !video.videoHeight) throw new Error('frame')
+    const scale = Math.min(1, 640 / video.videoWidth)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86))
+    if (!blob) throw new Error('encode')
+    return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-thumbnail.jpg`, { type: 'image/jpeg' })
+  } finally {
+    video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url)
+  }
 }
 
 export function MediaLibrary({ initialType = 'all', initialMediaId = '', initialPhotoQueueIds = [], onInitialMediaOpened, loadState = 'ready', errorMessage = 'The media library could not be loaded.', onRetry, items = demoMediaItems, canDownload = true, archive }: Props) {
@@ -101,8 +129,10 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   const [editExternalVideoUrl, setEditExternalVideoUrl] = useState('')
   const [editSensitivity, setEditSensitivity] = useState('sensitive')
   const [showExternalVideoForm, setShowExternalVideoForm] = useState(false)
-  const [newVideo, setNewVideo] = useState({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [] as string[], thumbnailMediaId: '', sensitivity: 'sensitive' })
+  const [newVideo, setNewVideo] = useState({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [] as string[], thumbnailMediaId: '', finderTags: '', sensitivity: 'general' })
   const [newVideoPreview, setNewVideoPreview] = useState<File | undefined>()
+  const [newVideoSource, setNewVideoSource] = useState<File | undefined>()
+  const [newVideoThumbnail, setNewVideoThumbnail] = useState<File | undefined>()
   const [editStatus, setEditStatus] = useState('')
   const [editError, setEditError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -321,12 +351,14 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     const externalVideoUrl = validateExternalVideoUrl(newVideo.externalVideoUrl)
     if (!externalVideoUrl) { setEditError('Use an HTTPS Google Drive or Dropbox sharing URL.'); return }
     if (newVideoPreview && !isAllowedEditedVideoPreview(newVideoPreview)) { setEditError(`Choose an MP4 preview clip no larger than ${Math.round(MAX_PRIVATE_VIDEO_PREVIEW_BYTES / 1024 / 1024)} MB.`); return }
+    if (newVideoSource && !newVideoThumbnail) { setEditError('A thumbnail could not be generated from this local video. Try a browser-compatible MP4 or choose a thumbnail from the existing archive.'); return }
     setSaving(true); setEditError('')
     try {
-      const item = await archive.onCreateExternalVideo({ ...newVideo, title: newVideo.title.trim(), description: newVideo.description.trim(), externalVideoUrl, previewFile: newVideoPreview })
+      const item = await archive.onCreateExternalVideo({ ...newVideo, title: newVideo.title.trim(), description: newVideo.description.trim(), externalVideoUrl, previewFile: newVideoPreview, sourceVideoFile: newVideoSource, thumbnailFile: newVideoThumbnail })
       setMedia((current) => [item, ...current]); setShowExternalVideoForm(false)
-      setNewVideo({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [], thumbnailMediaId: '', sensitivity: 'sensitive' })
+      setNewVideo({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [], thumbnailMediaId: '', finderTags: '', sensitivity: 'general' })
       setNewVideoPreview(undefined)
+      setNewVideoSource(undefined); setNewVideoThumbnail(undefined)
       setEditStatus('External video entry created.')
     } catch (error) { setEditError(error instanceof Error ? error.message : 'External video entry could not be created.') }
     finally { setSaving(false) }
@@ -410,14 +442,16 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
       {(syncSummary || syncError) && <p className={syncError ? 'media-inline-error' : 'media-sync-summary'} role={syncError ? 'alert' : 'status'}>{syncError || syncSummary}</p>}
       {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
       {showExternalVideoForm && archive?.canEdit && <form className="media-album-form hybrid-video-form" aria-label="Add external video form" onSubmit={(event) => void createExternalVideo(event)}>
-        <p className="eyebrow">Private preview + external recording</p><h2>Add a video entry</h2><p>The full-length recording stays in Drive or Dropbox. You may optionally upload one edited MP4 preview (up to 15 MB) to private Supabase Storage.</p>
+        <p className="eyebrow">Google Drive home movie</p><h2>Add a video entry</h2><p>The original stays on your Mac and in Drive. Selecting it here generates and uploads only a still thumbnail to private Supabase Storage.</p>
         <label>Title<input required maxLength={180} value={newVideo.title} onChange={(event) => setNewVideo((value) => ({ ...value, title: event.target.value }))} /></label>
         <label>Description<textarea rows={2} value={newVideo.description} onChange={(event) => setNewVideo((value) => ({ ...value, description: event.target.value }))} /></label>
-        <label>Google Drive or Dropbox sharing URL<input type="url" required placeholder="https://drive.google.com/file/d/…" value={newVideo.externalVideoUrl} onChange={(event) => setNewVideo((value) => ({ ...value, externalVideoUrl: event.target.value }))} /><small>HTTPS sharing links only. Provider access must be restricted to the same family audience.</small></label>
+        <label>Google Drive file sharing URL<input type="url" required placeholder="https://drive.google.com/file/d/…/view?usp=sharing" value={newVideo.externalVideoUrl} onChange={(event) => setNewVideo((value) => ({ ...value, externalVideoUrl: event.target.value }))} /><small>Use the individual file’s Share → Copy link URL. The link is saved only in the private Supabase database.</small></label>
         <label>Website access<select value={newVideo.sensitivity} onChange={(event) => setNewVideo((value) => ({ ...value, sensitivity: event.target.value }))}><option value="sensitive">Administrators only</option><option value="general">Active family members</option></select><small>Family members can only see links permitted by this media record’s privacy rules.</small></label>
         <label>Short edited preview <span className="media-optional">Optional · MP4, maximum 15 MB</span><input type="file" accept="video/mp4,.mp4" onChange={(event) => setNewVideoPreview(event.target.files?.[0])} /><small>Choose only a trimmed preview clip. Full-length recordings are not uploaded here.</small></label>
+        <label>Original local video<input type="file" accept="video/*,.mov,.mp4" onChange={(event) => { const file = event.target.files?.[0]; setNewVideoSource(file); setNewVideoThumbnail(undefined); if (file) void makeLocalVideoThumbnail(file).then(setNewVideoThumbnail).catch(() => setEditError('This video could not be decoded for thumbnail generation in this browser.')) }} /><small>The video file is read locally to create a still frame. Only the generated thumbnail is uploaded; the original is not.</small></label>
         <div className="media-form-row"><label>Recording date<input type="date" value={newVideo.dateValue} onChange={(event) => setNewVideo((value) => ({ ...value, dateValue: event.target.value }))} /></label><label>Date precision<select value={newVideo.datePrecision} onChange={(event) => setNewVideo((value) => ({ ...value, datePrecision: event.target.value }))}><option value="unknown">Unknown</option><option value="exact">Exact</option><option value="approximate">Approximate</option></select></label></div>
         <label>Date description<input value={newVideo.dateText} onChange={(event) => setNewVideo((value) => ({ ...value, dateText: event.target.value }))} placeholder="Approximate date or descriptive range" /></label>
+        <label>Finder tags <span className="media-optional">Optional · one per line</span><textarea rows={2} value={newVideo.finderTags} onChange={(event) => setNewVideo((value) => ({ ...value, finderTags: event.target.value }))} placeholder="Copy the tags from Finder" /></label>
         <label>Location<select value={newVideo.locationId} onChange={(event) => setNewVideo((value) => ({ ...value, locationId: event.target.value }))}><option value="">Location unknown</option>{archive.locations.map((location) => <option key={location.id} value={location.id}>{location.label}</option>)}</select></label>
         <label>Thumbnail from existing media <span className="media-optional">Optional</span><select value={newVideo.thumbnailMediaId} onChange={(event) => setNewVideo((value) => ({ ...value, thumbnailMediaId: event.target.value }))}><option value="">No thumbnail</option>{media.filter((item) => item.thumbnail && item.kind !== 'audio').map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <fieldset><legend>Associated family members</legend>{archive.people.map((person) => <label key={person.id}><input type="checkbox" checked={newVideo.personIds.includes(person.id)} onChange={(event) => setNewVideo((value) => ({ ...value, personIds: event.target.checked ? [...value.personIds, person.id] : value.personIds.filter((id) => id !== person.id) }))} />{person.name}</label>)}</fieldset>
@@ -562,12 +596,12 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
             <div className="media-photo-canvas"><img key={selectedMedia.id} src={selectedMedia.image} alt={selectedMedia.alt} style={{ transform: `scale(${zoom})` }} onError={() => setViewerError(true)} />{viewerError && <div className="media-viewer-error" role="alert"><strong>Photograph unavailable.</strong><span>Try reloading the preview or close this viewer.</span><button type="button" onClick={() => { setViewerError(false); setViewerRetry((value) => value + 1) }}>Retry</button></div>}</div>
           </>}
           {selectedMedia.kind === 'video' && selectedMedia.videoSrc && <video ref={videoPlayerRef} key={`${selectedMedia.id}-${viewerRetry}`} className="media-native-player" controls playsInline preload="none" poster={selectedMedia.image} aria-label={`Play video: ${selectedMedia.title}`} onError={() => setViewerError(true)} onCanPlay={() => setViewerError(false)}><source src={selectedMedia.videoSrc} type={selectedMedia.mimeType === 'video/quicktime' ? undefined : selectedMedia.mimeType} />Your browser does not support video playback.</video>}
-          {selectedMedia.kind === 'video' && !selectedMedia.videoSrc && <div className="media-external-video-placeholder">{selectedMedia.thumbnail && <img src={selectedMedia.thumbnail} alt="" /> }<span aria-hidden="true">▷</span><p>{selectedMedia.thumbnail ? 'External full-length recording' : 'Video recording'}</p></div>}
+          {selectedMedia.kind === 'video' && !selectedMedia.videoSrc && googleDrivePreviewUrl(selectedMedia.externalVideoUrl ?? '') ? <iframe className="media-drive-embed" src={googleDrivePreviewUrl(selectedMedia.externalVideoUrl ?? '')!} title={`Play ${selectedMedia.title} from Google Drive`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-presentation" /> : selectedMedia.kind === 'video' && !selectedMedia.videoSrc && <div className="media-external-video-placeholder">{selectedMedia.thumbnail && <img src={selectedMedia.thumbnail} alt="" /> }<span aria-hidden="true">▷</span><p>{selectedMedia.thumbnail ? 'External full-length recording' : 'Video recording'}</p></div>}
           {selectedMedia.kind === 'audio' && <div className="media-audio-canvas"><span aria-hidden="true">♫</span><p>{archive ? 'Audio recording' : 'Generated sample recording'}</p>{selectedMedia.audioSrc && <audio ref={audioPlayerRef} key={`${selectedMedia.id}-${viewerRetry}`} controls preload="none" src={selectedMedia.audioSrc} aria-label={`Play audio: ${selectedMedia.title}`} onError={() => setViewerError(true)} onCanPlay={() => setViewerError(false)}>Your browser does not support audio playback.</audio>}</div>}
           {viewerError && selectedMedia.kind !== 'photo' && <div className="media-viewer-error media-player-error" role="alert"><strong>{kindLabel[selectedMedia.kind]} unavailable.</strong><span>The sample media could not be played.</span><button type="button" onClick={() => { setViewerError(false); setViewerRetry((value) => value + 1) }}>Retry playback</button></div>}
         </div>
         <div className="media-dialog-content"><p className="eyebrow">{kindIcon[selectedMedia.kind]} {kindLabel[selectedMedia.kind]} · {archive ? 'private archive' : 'synthetic example'}</p><h2 id="media-dialog-title">{selectedMedia.title}</h2><p id="media-dialog-description" className="media-viewer-description">{selectedMedia.description}</p>
-          {selectedMedia.kind === 'video' && selectedMedia.externalVideoUrl && <a className="media-primary media-watch-full" href={selectedMedia.externalVideoUrl} target="_blank" rel="noopener noreferrer">Watch Full Video <span>↗</span></a>}
+          {selectedMedia.kind === 'video' && selectedMedia.externalVideoUrl && <a className="media-primary media-watch-full" href={selectedMedia.externalVideoUrl} target="_blank" rel="noopener noreferrer">Open in {googleDrivePreviewUrl(selectedMedia.externalVideoUrl) ? 'Google Drive' : 'video provider'} <span>↗</span></a>}
           {selectedMedia.kind === 'photo' && <p className="media-keyboard-hint">Keyboard: ← / → browse · + / − zoom · 0 reset · Esc close</p>}
           {selectedMedia.story && <section className="media-story-note"><p className="eyebrow">Scrapbook story</p><p>{selectedMedia.story}</p></section>}
           <dl><div><dt>Date</dt><dd>{selectedMedia.dateLabel}{selectedMedia.datePrecision === 'approximate' && <small> Approximate date</small>}{selectedMedia.datePrecision === 'unknown' && <small> Date not recorded</small>}</dd></div><div><dt>Location</dt><dd>{selectedMedia.location || 'Location unknown'}</dd></div><div><dt>Album</dt><dd>{albums.find((album) => album.id === selectedMedia.albumId)?.title ?? 'Unsorted'}</dd></div><div><dt>Family members</dt><dd>{selectedMedia.people.length ? archive ? selectedMedia.people.map((person, index) => { const id = selectedMedia.personIds?.[index] ?? archive.people.find((entry) => entry.name === person)?.id; return <span key={`${person}-${id}`}>{index > 0 && ', '}{id ? <button className="media-person-link" type="button" onClick={() => { closeViewer(); archive.onPersonClick(id) }}>{person}</button> : person}</span> }) : selectedMedia.people.join(', ') : 'No person tagged'}</dd></div></dl>
