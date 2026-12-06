@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from './externalVideoLink'
+import { googleDrivePreviewUrl, isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from './externalVideoLink'
 
 describe('external full-video links', () => {
   it('accepts HTTPS sharing URLs from Google Drive and Dropbox', () => {
@@ -16,6 +16,12 @@ describe('external full-video links', () => {
       'javascript:alert(1)',
       'not a URL',
     ]) expect(validateExternalVideoUrl(value)).toBeNull()
+  })
+
+  it('builds a Drive preview URL from file and open?id sharing links', () => {
+    expect(googleDrivePreviewUrl('https://drive.google.com/file/d/Abcdefgh_123/view?usp=sharing')).toBe('https://drive.google.com/file/d/Abcdefgh_123/preview')
+    expect(googleDrivePreviewUrl('https://drive.google.com/open?id=Abcdefgh_123')).toBe('https://drive.google.com/file/d/Abcdefgh_123/preview')
+    expect(googleDrivePreviewUrl('https://www.dropbox.com/s/example/video')).toBeNull()
   })
 
   it('allows only MP4 preview clips within the private bucket upload cap', () => {
