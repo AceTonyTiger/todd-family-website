@@ -14,6 +14,8 @@ type SavedMapUi = { status: 'all' | 'living' | 'deceased'; query: string; select
 function readMapUi(): SavedMapUi | null {
   try {
     const value = JSON.parse(window.sessionStorage.getItem(mapUiStorageKey) ?? 'null') as Partial<SavedMapUi> | null
+    const requestedLocation = window.sessionStorage.getItem('todd-family-map-selected-location')
+    if (requestedLocation) return { status: 'all', query: '', selectedLocationId: requestedLocation }
     if (!value || !['all', 'living', 'deceased'].includes(value.status ?? '')) return null
     return { status: value.status!, query: typeof value.query === 'string' ? value.query : '', selectedLocationId: typeof value.selectedLocationId === 'string' ? value.selectedLocationId : null }
   } catch { return null }
@@ -58,10 +60,11 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
       return
     }
     const privateByLocation = new Map((privateLocationResult.data ?? []).map((detail) => [detail.location_id, detail]))
-    const visibleLocations = (locationResult.data ?? []).filter((location) => !previewingMember || (
+    const requestedLocation = (() => { try { return window.sessionStorage.getItem('todd-family-map-selected-location') } catch { return null } })()
+    const visibleLocations = (locationResult.data ?? []).filter((location) => (!previewingMember || (
       location.moderation_status === 'approved' && location.address_display_mode !== 'full_address' && location.display_address == null
       && !/\d/.test(location.label ?? '') && !/\d/.test(location.place_text ?? '')
-    ))
+    )) && (!requestedLocation || location.id === requestedLocation))
     const locationsRows = (visibleLocations as FamilyMapLocation[]).map((location) => {
       const detail = privateByLocation.get(location.id)
       return detail && isAdmin ? { ...location, latitude: detail.exact_latitude, longitude: detail.exact_longitude, private_formatted_address: detail.formatted_address } : location
@@ -127,7 +130,7 @@ export function FamilyMap({ onPersonSelect }: { onPersonSelect: (id: string) => 
     const group = groups.find((item) => item.location.id === selectedLocationId)
     if (group) { setSelected(group); setSelectedLocationId(group.location.id) }
   }, [groups, selectedLocationId])
-  useEffect(() => writeMapUi({ status, query, selectedLocationId }), [status, query, selectedLocationId])
+  useEffect(() => { writeMapUi({ status, query, selectedLocationId }); try { window.sessionStorage.removeItem('todd-family-map-selected-location') } catch { /* Map selection continues in memory. */ } }, [status, query, selectedLocationId])
 
   const focusPerson = (person: FamilyMapPerson) => {
     const location = person.location

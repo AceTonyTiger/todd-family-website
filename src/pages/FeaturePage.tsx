@@ -11,7 +11,7 @@ type PersonLink = { id: string; given_names: string; surname: string }
 type PhotoLink = { id: string; title: string; url: string }
 type TimelineEvent = { id: string; title: string; event_type: string; event_date: string | null; event_date_end: string | null; event_date_text: string | null; event_date_precision: string; place_text: string | null; description: string; family_event_people: Array<{ family_member_id: string }> }
 const empty = { title:'', description:'', body:'', event_date:'', event_date_text:'', event_date_precision:'unknown', place_text:'', sensitivity:'general', people:[] as string[], media:[] as string[] }
-const featureNames: Record<string,string> = { remembering:'Remembering', 'family-stories':'Family Stories', 'historical-archive':'Historical Archive', 'family-map':'Family Map', 'family-recipes':'Family Recipes', 'family-events':'Family Events', noticeboard:'Noticeboard', 'personal-scrapbooks':'Personal Scrapbooks', timeline:'Timeline' }
+const featureNames: Record<string,string> = { 'family-stories':'Family Stories', 'family-map':'Family Map', 'family-recipes':'Family Recipes', noticeboard:'Noticeboard', 'personal-scrapbooks':'Personal Scrapbooks', timeline:'Family Timeline & Events' }
 
 export function FeaturePage({ id, onHome }: { id: string; onHome: () => void }) {
   const feature = featureById(id)

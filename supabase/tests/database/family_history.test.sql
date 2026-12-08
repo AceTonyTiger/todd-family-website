@@ -24,8 +24,10 @@ select set_config('request.jwt.claim.sub','61000000-0000-0000-0000-000000000001'
 select lives_ok($$insert into public.family_history_pages(family_id,introduction,body_markdown,updated_by) values('62000000-0000-0000-0000-000000000001','Synthetic introduction','## Synthetic chapter','61000000-0000-0000-0000-000000000001')$$,'administrator can save a dedicated page');
 select lives_ok($$insert into public.family_history_people(family_id,family_member_id) values('62000000-0000-0000-0000-000000000001','63000000-0000-0000-0000-000000000001')$$,'administrator can link a profile only when family record exists');
 select set_config('request.jwt.claim.sub','61000000-0000-0000-0000-000000000002',true);
-select is((select count(*) from public.family_history_pages),1::bigint,'active family member can read the family history');
+select is((select count(*) from public.family_history_pages),0::bigint,'active family member cannot read administrator-only family history');
 select throws_ok($$insert into public.family_history_pages(family_id,introduction) values('62000000-0000-0000-0000-000000000001','unauthorized')$$,'42501',null,'ordinary family member cannot edit history');
+select set_config('request.jwt.claim.sub','61000000-0000-0000-0000-000000000001',true);
+select is((select count(*) from public.family_history_pages),1::bigint,'administrator can read family history');
 reset role;
 select * from finish();
 rollback;

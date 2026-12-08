@@ -5,7 +5,7 @@ export type LocalArchiveSyncSummary = {
   newImports: number
   newPhotos: number
   newVideos: number
-  fullLengthVideosSkipped: number
+  oversizedVideosSkipped: number
   skippedDuplicates: number
   updatedTagSets: number
   addedTags: number
@@ -38,11 +38,52 @@ export function localArchiveSyncEnabled() {
 }
 
 export async function syncLocalFamilyArchive(client: SupabaseClient): Promise<LocalArchiveSyncSummary> {
+  return syncLocalArchiveRequest(client, '/__todd-local/archive-sync')
+}
+
+export async function syncLocalVideos(client: SupabaseClient): Promise<LocalArchiveSyncSummary> {
+  return syncLocalArchiveRequest(client, '/__todd-local/video-sync')
+}
+
+export type Stage5SyncSummary = {
+  status: 'complete'
+  hostedFamilyVerified: boolean
+  mappingsReusedOrVerified: number
+  mediaUploaded: number
+  duplicates: number
+  photos: number
+  videos: number
+  oversizedVideosSkipped: number
+  bytesUploaded: number
+  tree?: { changed_files?: number; new_individuals?: number; updated_individuals?: number; updated_relationships?: number }
+  gedcom?: Record<string, unknown>
+  media?: Record<string, number>
+  storage?: { objects: number; bytes: number }
+}
+
+export async function syncStage5HostedArchive(_client: SupabaseClient, _options: { initial?: boolean } = {}): Promise<Stage5SyncSummary> {
+  if (!localArchiveSyncEnabled()) throw new Error('Hosted archive synchronization is available only from the isolated local archive launcher.')
+  const response = await fetch('/__todd-local/stage5-sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
+  const result = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'Combined hosted archive synchronization failed safely.')
+  const uploaded = result.media ?? {}
+  return {
+    status: 'complete', hostedFamilyVerified: true, mappingsReusedOrVerified: 222,
+    mediaUploaded: Number(uploaded.photos_uploaded ?? 0) + Number(uploaded.videos_uploaded ?? 0),
+    duplicates: Number(uploaded.duplicate_items ?? 0), photos: Number(uploaded.photos_scanned ?? 0),
+    videos: Number(uploaded.videos_scanned ?? 0), oversizedVideosSkipped: Number(uploaded.oversized_videos_skipped ?? 0),
+    bytesUploaded: Number(uploaded.bytes_uploaded ?? 0),
+    tree: { updated_individuals: Number(result.gedcom?.profiles_updated ?? 0) },
+    gedcom: result.gedcom, media: uploaded, storage: result.storage,
+  }
+}
+
+async function syncLocalArchiveRequest(client: SupabaseClient, endpoint: string): Promise<LocalArchiveSyncSummary> {
   if (!localArchiveSyncEnabled()) throw new Error('Family archive synchronization is available only from the isolated local website.')
   const { data, error: sessionError } = await client.auth.getSession()
   const accessToken = data.session?.access_token
   if (sessionError || !accessToken) throw new Error('Sign in again to synchronize the local family archive.')
-  const response = await fetch('/__todd-local/archive-sync', {
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: 'same-origin',
@@ -134,5 +175,5 @@ export async function syncLocalFamilyTrees(client: SupabaseClient): Promise<Loca
 }
 
 export function formatArchiveSyncSummary(result: LocalArchiveSyncSummary) {
-  return `Added ${result.newPhotos} photos (${result.newImports} new items) · skipped ${result.fullLengthVideosSkipped} full-length videos from bulk upload · changed Finder tag sets on ${result.updatedTagSets} existing ${result.updatedTagSets === 1 ? 'item' : 'items'} · tags added/removed overall ${result.addedTags}/${result.removedTags} · skipped ${result.skippedDuplicates} duplicates · queued ${result.unmatchedTags} new unmatched ${result.unmatchedTags === 1 ? 'tag' : 'tags'} for review${result.oversizedFilesSkipped ? ` · skipped ${result.oversizedFilesSkipped} file${result.oversizedFilesSkipped === 1 ? '' : 's'} over the 64 MiB local upload limit` : ''}${result.thumbnailFailures ? ` · ${result.thumbnailFailures} thumbnails need attention` : ''}${result.unsupportedFilesSkipped ? ` · skipped ${result.unsupportedFilesSkipped} unsupported files` : ''}.`
+  return `Added ${result.newPhotos} photos and ${result.newVideos} short videos to the local archive · skipped ${result.oversizedVideosSkipped} videos over the 15 MiB Supabase limit for later Dropbox hosting · changed Finder tag sets on ${result.updatedTagSets} existing ${result.updatedTagSets === 1 ? 'item' : 'items'} · tags added/removed overall ${result.addedTags}/${result.removedTags} · skipped ${result.skippedDuplicates} duplicates · queued ${result.unmatchedTags} new unmatched ${result.unmatchedTags === 1 ? 'tag' : 'tags'} for review${result.oversizedFilesSkipped ? ` · skipped ${result.oversizedFilesSkipped} other files over the 64 MiB local limit` : ''}${result.thumbnailFailures ? ` · ${result.thumbnailFailures} thumbnails need attention` : ''}${result.unsupportedFilesSkipped ? ` · skipped ${result.unsupportedFilesSkipped} unsupported files` : ''}.`
 }

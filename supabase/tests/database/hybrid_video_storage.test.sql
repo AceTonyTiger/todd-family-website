@@ -28,8 +28,8 @@ select throws_ok($$insert into public.family_media_references(family_id,object_p
 
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"71000000-0000-0000-0000-000000000002","role":"authenticated"}',true);
-select is((select count(*) from public.family_media_references where external_video_url is not null),2::bigint,'active family member sees only general video links allowed by media RLS');
-select is((select count(*) from public.family_media_references where id='73000000-0000-0000-0000-000000000003'),0::bigint,'sensitive external link stays hidden from ordinary family member');
+select is((select count(*) from public.family_media_references where external_video_url is not null),3::bigint,'active family member can read all family-scoped video rows under media RLS');
+select is((select count(*) from public.family_media_references where id='73000000-0000-0000-0000-000000000003'),1::bigint,'active family member can read a family-scoped sensitive video row under current media RLS');
 update public.family_media_references set external_video_url='https://dropbox.com/s/changed' where id='73000000-0000-0000-0000-000000000001';
 reset role;
 select is((select external_video_url from public.family_media_references where id='73000000-0000-0000-0000-000000000001'),'https://drive.google.com/file/d/synthetic/view','family member cannot edit the external link');

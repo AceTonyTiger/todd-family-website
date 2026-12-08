@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { useViewAs } from '../auth/ViewAsContext'
 import { createFamilyMediaThumbnailUrls, createFamilyMediaSignedUrl } from '../lib/privateMedia'
-import { syncLocalFamilyArchive } from '../lib/localArchiveSync'
+import { syncLocalFamilyArchive, syncLocalVideos } from '../lib/localArchiveSync'
 import { isAllowedEditedVideoPreview, validateExternalVideoUrl } from '../lib/externalVideoLink'
 import { MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
 
@@ -103,6 +103,12 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         onSync: async () => {
           if (!client) throw new Error('The local archive session is unavailable.')
           const result = await syncLocalFamilyArchive(client)
+          await load()
+          return result
+        },
+        onSyncVideos: async () => {
+          if (!client) throw new Error('The local archive session is unavailable.')
+          const result = await syncLocalVideos(client)
           await load()
           return result
         },

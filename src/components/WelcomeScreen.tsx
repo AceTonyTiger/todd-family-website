@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { createFamilyMediaPreviewUrls, downloadFamilyMediaBlob } from '../lib/privateMedia'
-import { localArchiveSyncEnabled } from '../lib/localArchiveSync'
 import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from '../data/branding'
 import { FamilyTreeLogo } from './FamilyTreeLogo'
 
@@ -40,11 +39,10 @@ export function WelcomeScreen({ mediaIds, music, onEnter }: { mediaIds?: string[
   const tokenRef = useRef(0)
   const familyId = membership?.family_id
   const volume = Math.max(0, Math.min(1, music?.welcome_music_volume ?? 0.3))
-  const localMusicEnabled = localArchiveSyncEnabled()
 
   useEffect(() => {
     const mediaId = music?.welcome_music_media_id
-    if (!localMusicEnabled || !client || !familyId || music?.welcome_music_enabled !== true || !mediaId) { setMusicUrl(''); return }
+    if (!client || !familyId || music?.welcome_music_enabled !== true || !mediaId) { setMusicUrl(''); return }
     let active = true
     let objectUrl = ''
     void downloadFamilyMediaBlob(client, familyId, mediaId).then((blob) => {
@@ -58,7 +56,7 @@ export function WelcomeScreen({ mediaIds, music, onEnter }: { mediaIds?: string[
       if (audio) { audio.pause(); audio.removeAttribute('src'); audio.load() }
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [client, familyId, localMusicEnabled, music?.welcome_music_enabled, music?.welcome_music_media_id])
+  }, [client, familyId, music?.welcome_music_enabled, music?.welcome_music_media_id])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -260,7 +258,7 @@ export function WelcomeScreen({ mediaIds, music, onEnter }: { mediaIds?: string[
       })}
     </div>
     <div className="welcome-shade" aria-hidden="true" />
-    {localMusicEnabled && music?.welcome_music_enabled && music.welcome_music_media_id && musicUrl && <>
+    {music?.welcome_music_enabled && music.welcome_music_media_id && musicUrl && <>
       <audio ref={audioRef} className="welcome-music-audio" src={musicUrl} loop preload="auto" onPlay={() => setMusicPlaying(true)} onPause={() => setMusicPlaying(false)} />
       <button type="button" className="welcome-sound-toggle" aria-pressed={musicPlaying && !musicMuted} aria-label={musicBlocked && !musicPlaying ? 'Enable welcome music' : musicMuted ? 'Unmute welcome music' : 'Mute welcome music'} onClick={toggleSound}>
         <span aria-hidden="true">{musicMuted || musicBlocked ? '♫̸' : '♫'}</span>{musicBlocked && !musicPlaying && <span>Enable sound</span>}

@@ -6,10 +6,12 @@ import { FamilyArchive } from '../pages/FamilyArchive'
 import { FamilyRecordReview } from './FamilyRecordReview'
 import { FamilyHistory } from '../pages/FamilyHistory'
 import { FamilyLocations } from './FamilyLocations'
+import { LivingStatusReview } from './LivingStatusReview'
+import { FamilyContributions } from './FamilyContributions'
 import { createFamilyMediaPreviewUrlMaps, downloadFamilyMediaBlob } from '../lib/privateMedia'
-import { formatArchiveSyncSummary, localArchiveSyncEnabled, syncLocalFamilyArchive, syncLocalWelcomeMusic } from '../lib/localArchiveSync'
+import { formatArchiveSyncSummary, localArchiveSyncEnabled, syncLocalFamilyArchive, syncLocalWelcomeMusic, syncStage5HostedArchive } from '../lib/localArchiveSync'
 
-type Panel = 'overview' | 'members' | 'locations' | 'review' | 'users' | 'features' | 'appearance' | 'activity' | 'storage' | 'imports' | 'history' | 'backups'
+type Panel = 'overview' | 'members' | 'locations' | 'review' | 'living-status' | 'contributions' | 'users' | 'features' | 'appearance' | 'activity' | 'storage' | 'imports' | 'history' | 'backups'
 type Appearance = { site_title: string; site_subtitle: string; hero_image_path: string; appearance: { welcome_enabled?: boolean; welcome_media_ids?: string[]; welcome_music_enabled?: boolean; welcome_music_media_id?: string; welcome_music_volume?: number } }
 type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; sensitivity: string; moderation_status: string }
 type AccessRow = { id: string; user_id: string; role: string; status: string; created_at: string; email?: string; display_name?: string }
@@ -19,6 +21,8 @@ const panels: { id: Panel; label: string; icon: string; state: 'working' | 'plac
   { id: 'members', label: 'Family members', icon: '◉', state: 'working' },
   { id: 'locations', label: 'Family Locations', icon: '⌖', state: 'working' },
   { id: 'review', label: 'Family Record Review', icon: '⌕', state: 'working' },
+  { id: 'living-status', label: 'Living Status Review', icon: '◉', state: 'working' },
+  { id: 'contributions', label: 'Family Contributions', icon: '✎', state: 'working' },
   { id: 'users', label: 'User access & invitations', icon: '♙', state: 'working' },
   { id: 'features', label: 'Feature controls', icon: '▧', state: 'working' },
   { id: 'appearance', label: 'Website appearance', icon: '◈', state: 'working' },
@@ -61,6 +65,7 @@ export function Administration({
   const [welcomePhotos, setWelcomePhotos] = useState<WelcomePhoto[]>([])
   const [welcomePhotosLoading, setWelcomePhotosLoading] = useState(false)
   const [welcomePhotosMoreLoading, setWelcomePhotosMoreLoading] = useState(false)
+  const [stage5Busy, setStage5Busy] = useState(false)
   const welcomePhotoRowsRef = useRef<WelcomePhoto[]>([])
   const welcomePhotoIdsRef = useRef<string[]>([])
   const [syncBusy, setSyncBusy] = useState(false)
@@ -318,10 +323,22 @@ export function Administration({
     finally { setSyncBusy(false) }
   }
 
+  async function syncHostedArchive() {
+    if (!client || stage5Busy) return
+    setStage5Busy(true); setError(''); setSuccess('')
+    try {
+      const result = await syncStage5HostedArchive(client, { initial: true })
+      setSuccess(`Initial hosted sync complete: ${result.photos} photographs and ${result.videos} eligible videos scanned; ${result.mediaUploaded} new items uploaded; ${result.duplicates} duplicates skipped; ${result.oversizedVideosSkipped} oversized videos held for later Dropbox hosting.`)
+      await loadPanel()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Hosted archive synchronization stopped safely.') }
+    finally { setStage5Busy(false) }
+  }
+
 
   return <section className="admin-page" aria-labelledby="admin-title">
-    <div className="admin-heading"><div><p className="eyebrow">Private archive controls</p><h1 id="admin-title">Administration</h1><p>Manage records and access for this family archive.</p></div><div className="admin-heading-actions">{localArchiveSyncEnabled() && <button type="button" className="admin-primary" onClick={() => void syncArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing archive…' : 'Sync Family Archive'}</button>}<span className="admin-role-pill">Administrator</span></div></div>
+    <div className="admin-heading"><div><p className="eyebrow">Private archive controls</p><h1 id="admin-title">Administration</h1><p>Manage records and access for this family archive.</p></div><div className="admin-heading-actions">{localArchiveSyncEnabled() && <><button type="button" className="admin-primary" onClick={() => void syncArchive()} disabled={syncBusy || stage5Busy}>{syncBusy ? 'Syncing archive…' : 'Sync Family Archive'}</button><button type="button" className="admin-primary" onClick={() => void syncHostedArchive()} disabled={stage5Busy || syncBusy}>{stage5Busy ? 'Syncing…' : 'Sync Now'}</button></>}<span className="admin-role-pill">Administrator</span></div></div>
     {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
+    {stage5Busy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Verifying the hosted family, reusing saved profile mappings, synchronizing the current GEDCOM, then uploading new photographs and eligible short videos…</p>}
     <div className="admin-layout"><nav className="admin-nav" aria-label="Administration sections">{panels.map((item) => <button key={item.id} className={panel === item.id ? 'active' : ''} onClick={() => setPanel(item.id)}><span>{item.icon}</span>{item.label}<small>{item.state === 'working' ? 'Available' : 'Planned'}</small></button>)}</nav>
       <div className="admin-content"><div className="admin-panel-title"><div><p className="eyebrow">{panels.find((item) => item.id === panel)?.state === 'working' ? 'Available now' : 'Future phase'}</p><h2>{panels.find((item) => item.id === panel)?.label}</h2></div></div>
         {error && <p className="admin-error" role="alert">{error}</p>}{success && <p className="admin-success" role="status">{success}</p>}
@@ -331,11 +348,15 @@ export function Administration({
 
         {panel === 'history' && <FamilyHistory editorOnly onPersonSelect={(id) => onReviewPerson?.(id)} />}
 
+        {panel === 'living-status' && <LivingStatusReview />}
+
         {panel === 'locations' && <FamilyLocations />}
 
         {panel === 'members' && <div className="admin-stack"><form className="admin-form" onSubmit={addMember}><h3>Add a family archive person</h3><p className="admin-hint">This creates a family history record; it does not create a website login.</p><div className="admin-form-row"><label>Given name(s)<input required value={memberForm.given_names} onChange={(e) => setMemberForm({ ...memberForm, given_names: e.target.value })} /></label><label>Surname<input required value={memberForm.surname} onChange={(e) => setMemberForm({ ...memberForm, surname: e.target.value })} /></label><label>Birth date (optional)<input type="date" value={memberForm.birth_date} onChange={(e) => setMemberForm({ ...memberForm, birth_date: e.target.value })} /></label></div><button className="admin-primary" disabled={busy}>{busy ? 'Saving…' : 'Add record'}</button></form><div className="admin-list">{members.length ? members.map((person) => <article key={person.id}><span className="record-monogram">{person.given_names.slice(0, 1)}{person.surname.slice(0, 1)}</span><div><strong>{person.given_names} {person.surname}</strong><small>{person.birth_date ?? 'Date not recorded'} · {person.moderation_status} · {person.sensitivity}</small></div></article>) : <p className="admin-empty">No family member records are stored yet.</p>}</div></div>}
 
         {panel === 'review' && <FamilyRecordReview onReviewPerson={onReviewPerson} />}
+
+        {panel === 'contributions' && <FamilyContributions />}
 
         {panel === 'users' && <div className="admin-stack">
           <form className="admin-form" onSubmit={inviteUser}>
@@ -394,20 +415,20 @@ export function Administration({
               })} /><img src={photo.url} alt="" loading="lazy" /><span>{photo.title}</span></label>
             })}</div>{welcomePhotos.length < welcomePhotoRowsRef.current.length && <button type="button" className="admin-quiet-action" onClick={() => void loadMoreWelcomePhotos()} disabled={welcomePhotosMoreLoading}>{welcomePhotosMoreLoading ? 'Loading photographs…' : `Load more photographs (${welcomePhotoRowsRef.current.length - welcomePhotos.length} remaining)`}</button>}</> : <p className="admin-empty">No available photographs are in the private media library yet.</p>}
           </fieldset>
-          {localArchiveSyncEnabled() ? <fieldset className="welcome-settings"><legend>Welcome music</legend>
+          <fieldset className="welcome-settings"><legend>Welcome music</legend>
             <label className="welcome-enable"><input type="checkbox" checked={appearanceForm.appearance?.welcome_music_enabled === true} onChange={(event) => setAppearanceForm((current) => ({ ...current, appearance: { ...current.appearance, welcome_music_enabled: event.target.checked } }))} /><span><strong>Play music on the welcome screen</strong><small>Browsers may require a click to enable sound.</small></span></label>
             <label className="welcome-music-select">Soundtrack<select value={appearanceForm.appearance?.welcome_music_media_id ?? ''} onChange={(event) => {
               if (welcomeMusicPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(welcomeMusicPreviewUrl)
               setWelcomeMusicPreviewUrl('')
               setAppearanceForm((current) => ({ ...current, appearance: { ...current.appearance, welcome_music_media_id: event.target.value || undefined, ...(event.target.value ? {} : { welcome_music_enabled: false }) } }))
             }}><option value="">Choose a soundtrack</option>{welcomeMusicTracks.map((track) => <option key={track.id} value={track.id}>{track.title}</option>)}</select></label>
-            <label className="welcome-music-upload">Upload or replace soundtrack<input type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" onChange={(event) => void uploadWelcomeMusic(event)} disabled={welcomeMusicBusy} /></label>
+            {localArchiveSyncEnabled() && <><label className="welcome-music-upload">Upload or replace soundtrack<input type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" onChange={(event) => void uploadWelcomeMusic(event)} disabled={welcomeMusicBusy} /></label>
             <div className="welcome-music-sync"><button type="button" className="admin-quiet-action" onClick={() => void syncWelcomeMusicFolder()} disabled={welcomeMusicSyncBusy}>{welcomeMusicSyncBusy ? 'Syncing Music folder…' : 'Sync Music Folder'}</button><small>Scans the configured local Music archive folder and subfolders; originals stay unchanged.</small></div>
-            <p className="admin-hint">MP3 and M4A only, up to 15 MB. Tracks are stored in the private family bucket. Upload music you have permission to use; no music is bundled or downloaded.</p>
+            <p className="admin-hint">MP3 and M4A only, up to 15 MB. Tracks are stored in the private family bucket. Upload music you have permission to use; no music is bundled or downloaded.</p></>}
             {appearanceForm.appearance?.welcome_music_media_id ? <div className="welcome-music-preview-actions"><span>{welcomeMusicPreviewUrl ? 'Soundtrack preview ready.' : 'A private soundtrack is selected.'}</span><button type="button" className="admin-quiet-action" onClick={() => void loadWelcomeMusicPreview()} disabled={welcomeMusicPreviewBusy}>{welcomeMusicPreviewBusy ? 'Loading preview…' : 'Load music preview'}</button></div> : <p className="admin-empty">No welcome soundtrack selected.</p>}
             {welcomeMusicPreviewUrl && <audio ref={previewAudioRef} className="welcome-music-preview" controls preload="metadata" src={welcomeMusicPreviewUrl} aria-label="Preview welcome soundtrack" />}
             <label className="welcome-music-volume">Default volume <input type="range" min="0" max="100" step="5" value={Math.round((appearanceForm.appearance?.welcome_music_volume ?? 0.3) * 100)} onChange={(event) => setAppearanceForm((current) => ({ ...current, appearance: { ...current.appearance, welcome_music_volume: Number(event.target.value) / 100 } }))} /><output>{Math.round((appearanceForm.appearance?.welcome_music_volume ?? 0.3) * 100)}%</output></label>
-          </fieldset> : <p className="admin-hint">Welcome soundtrack controls are available only in the isolated local development environment.</p>}
+          </fieldset>
           <button className="admin-primary" disabled={busy || welcomeMusicBusy}>{busy ? 'Saving…' : welcomeMusicBusy ? 'Uploading soundtrack…' : 'Save appearance'}</button><p className="admin-hint">The hero image can be changed above; background video selection remains future work.</p>
         </form>}
 

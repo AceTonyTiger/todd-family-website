@@ -17,6 +17,7 @@ export type ArchiveMediaData = {
   reviews: Array<{ id: string; tag: string; type: string; candidates: number; candidateIds: string[]; mediaId: string; status: 'needs_review' | 'resolved' | 'ignored'; matchedPersonId?: string | null }>
   canEdit: boolean
   onSync: () => Promise<LocalArchiveSyncSummary>
+  onSyncVideos?: () => Promise<LocalArchiveSyncSummary>
   onPersonClick: (id: string) => void
   onUpdate: (id: string, patch: { title: string; description: string; story: string; dateText: string; dateValue: string; datePrecision: string; locationId?: string; externalVideoUrl?: string; sensitivity?: string }) => Promise<void>
   onTogglePerson: (mediaId: string, personId: string, selected: boolean) => Promise<void>
@@ -392,7 +393,7 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     if (!archive || syncBusy) return
     setSyncBusy(true); setSyncSummary(''); setSyncError('')
     try {
-      const result = await archive.onSync()
+      const result = initialType === 'video' && archive.onSyncVideos ? await archive.onSyncVideos() : await archive.onSync()
       setSyncSummary(formatArchiveSyncSummary(result))
     } catch (cause) { setSyncError(cause instanceof Error ? cause.message : 'Local archive synchronization failed.') }
     finally { setSyncBusy(false) }
@@ -436,8 +437,8 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   return <main className="media-library-page">
     <div className="media-library-wrap">
       <header className="media-page-heading">
-        <div><p className="eyebrow"><span className="eyebrow-mark">✳</span> {archive ? 'Private family collection' : 'A family media library'}</p><h1>Photographs, films<br /><em>& recordings.</em></h1><p className="media-heading-copy">{archive ? 'Original archive media stored in the private local family archive.' : 'Browse a small, fictional collection of places, moments and sounds. Every person and record here is synthetic.'}</p></div>
-        <div className="media-heading-aside"><span className="media-heading-icon">▧</span><strong>{counts.all}</strong><small>{archive ? 'private items' : 'sample items'}</small><span className="media-synthetic-stamp">{archive ? 'LOCAL ARCHIVE' : 'SYNTHETIC EXAMPLES'}</span>{archive?.canEdit && <button type="button" className="media-secondary" onClick={() => { setShowExternalVideoForm((open) => !open); setEditError('') }}>{showExternalVideoForm ? 'Cancel' : '＋ Add external video'}</button>}{archive?.canEdit && localArchiveSyncEnabled() && <button type="button" className="media-secondary archive-sync-action" onClick={() => void synchronizeArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : 'Sync Family Archive'}</button>}</div>
+        <div><p className="eyebrow"><span className="eyebrow-mark">✳</span> {archive ? 'Private family collection' : 'A family media library'}</p><h1>Photographs, films<br /><em>& recordings.</em></h1><p className="media-heading-copy">{archive ? 'Original archive media stored in private family Storage.' : 'Browse a small, fictional collection of places, moments and sounds. Every person and record here is synthetic.'}</p></div>
+        <div className="media-heading-aside"><span className="media-heading-icon">▧</span><strong>{counts.all}</strong><small>{archive ? 'private items' : 'sample items'}</small><span className="media-synthetic-stamp">{archive ? 'PRIVATE ARCHIVE' : 'SYNTHETIC EXAMPLES'}</span>{archive?.canEdit && <button type="button" className="media-secondary" onClick={() => { setShowExternalVideoForm((open) => !open); setEditError('') }}>{showExternalVideoForm ? 'Cancel' : '＋ Add external video'}</button>}{archive?.canEdit && localArchiveSyncEnabled() && <button type="button" className="media-secondary archive-sync-action" onClick={() => void synchronizeArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : initialType === 'video' ? 'Sync short videos' : 'Sync Family Archive'}</button>}</div>
       </header>
       {(syncSummary || syncError) && <p className={syncError ? 'media-inline-error' : 'media-sync-summary'} role={syncError ? 'alert' : 'status'}>{syncError || syncSummary}</p>}
       {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
@@ -446,7 +447,7 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
         <label>Title<input required maxLength={180} value={newVideo.title} onChange={(event) => setNewVideo((value) => ({ ...value, title: event.target.value }))} /></label>
         <label>Description<textarea rows={2} value={newVideo.description} onChange={(event) => setNewVideo((value) => ({ ...value, description: event.target.value }))} /></label>
         <label>Google Drive file sharing URL<input type="url" required placeholder="https://drive.google.com/file/d/…/view?usp=sharing" value={newVideo.externalVideoUrl} onChange={(event) => setNewVideo((value) => ({ ...value, externalVideoUrl: event.target.value }))} /><small>Use the individual file’s Share → Copy link URL. The link is saved only in the private Supabase database.</small></label>
-        <label>Website access<select value={newVideo.sensitivity} onChange={(event) => setNewVideo((value) => ({ ...value, sensitivity: event.target.value }))}><option value="sensitive">Administrators only</option><option value="general">Active family members</option></select><small>Family members can only see links permitted by this media record’s privacy rules.</small></label>
+        <label>Website access<select value={newVideo.sensitivity} onChange={(event) => setNewVideo((value) => ({ ...value, sensitivity: event.target.value }))}><option value="sensitive">Administrators only</option><option value="general">Active family members</option></select><small>Active family members and read-only accounts can access records marked Active family members.</small></label>
         <label>Short edited preview <span className="media-optional">Optional · MP4, maximum 15 MB</span><input type="file" accept="video/mp4,.mp4" onChange={(event) => setNewVideoPreview(event.target.files?.[0])} /><small>Choose only a trimmed preview clip. Full-length recordings are not uploaded here.</small></label>
         <label>Original local video<input type="file" accept="video/*,.mov,.mp4" onChange={(event) => { const file = event.target.files?.[0]; setNewVideoSource(file); setNewVideoThumbnail(undefined); if (file) void makeLocalVideoThumbnail(file).then(setNewVideoThumbnail).catch(() => setEditError('This video could not be decoded for thumbnail generation in this browser.')) }} /><small>The video file is read locally to create a still frame. Only the generated thumbnail is uploaded; the original is not.</small></label>
         <div className="media-form-row"><label>Recording date<input type="date" value={newVideo.dateValue} onChange={(event) => setNewVideo((value) => ({ ...value, dateValue: event.target.value }))} /></label><label>Date precision<select value={newVideo.datePrecision} onChange={(event) => setNewVideo((value) => ({ ...value, datePrecision: event.target.value }))}><option value="unknown">Unknown</option><option value="exact">Exact</option><option value="approximate">Approximate</option></select></label></div>

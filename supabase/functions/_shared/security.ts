@@ -21,6 +21,10 @@ export type VerifiedAdmin = { user: User; client: SupabaseClient; familyId: stri
 
 const PRIVILEGED_API_KEY_NAME = 'family_edge_runtime'
 const PUBLISHABLE_API_KEY_NAME = 'default'
+const isLocalArchiveRuntime = () => {
+  if (Deno.env.get('APP_LOCAL_ARCHIVE') !== '1') return false
+  try { return ['127.0.0.1', 'localhost', '::1'].includes(new URL(Deno.env.get('APP_PUBLIC_SUPABASE_URL') ?? '').hostname) } catch { return false }
+}
 
 export function getPublishableApiKey(): string | null {
   try {
@@ -30,8 +34,9 @@ export function getPublishableApiKey(): string | null {
   } catch {
     // Continue to the local-development compatibility variables below.
   }
-  const localKey = Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')
-  return localKey || null
+  const localKey = isLocalArchiveRuntime() ? Deno.env.get('APP_PUBLISHABLE_API_KEY') : null
+  const legacyKey = Deno.env.get('SUPABASE_PUBLISHABLE_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')
+  return localKey || legacyKey || null
 }
 
 export function getPrivilegedApiKey(): string | null {
@@ -44,7 +49,8 @@ export function getPrivilegedApiKey(): string | null {
   } catch {
     // Treat malformed runtime configuration as unavailable.
   }
-  return null
+  const localKey = isLocalArchiveRuntime() ? Deno.env.get('APP_FAMILY_EDGE_RUNTIME_KEY') : null
+  return localKey?.startsWith('sb_secret_') ? localKey : null
 }
 
 export async function requireAdministrator(request: Request, familyId: string): Promise<VerifiedAdmin | Response> {

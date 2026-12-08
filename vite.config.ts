@@ -44,7 +44,7 @@ export default defineConfig(async () => {
       environment: 'jsdom',
       setupFiles: './src/test-setup.ts',
       // Backend security suites run with Deno against local Supabase, not Vitest.
-      exclude: ['**/node_modules/**', '**/dist/**', 'supabase/**'],
+      exclude: ['**/node_modules/**', '**/dist/**', 'supabase/**', 'scripts/tests/**'],
     },
   }
 })

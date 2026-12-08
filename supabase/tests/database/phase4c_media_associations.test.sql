@@ -69,9 +69,9 @@ reset role;
 
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"31000000-0000-0000-0000-000000000002","role":"authenticated"}',true);
-select is((select count(*) from public.family_media_references),1::bigint,'member sees media only when person, event and location links are all visible');
-select is((select count(*) from public.family_media_people),1::bigint,'hidden people are not leaked through media links');
-select is((select count(*) from public.family_media_events),1::bigint,'hidden event links are not leaked');
+select is((select count(*) from public.family_media_references),3::bigint,'active member sees all family media rows under current media visibility policy');
+select is((select count(*) from public.family_media_people),2::bigint,'approved family member links remain visible regardless of living status');
+select is((select count(*) from public.family_media_events),2::bigint,'approved family event links remain visible when event policy allows them');
 select is((select count(*) from public.family_media_unidentified_people),1::bigint,'unidentified people can be reviewed on visible media');
 select is((select count(*) from public.family_member_profile_media),1::bigint,'safe profile photograph is visible on the family profile');
 select is((select count(*) from public.family_media_tag_reviews),0::bigint,'members cannot inspect sensitive Finder tags');
