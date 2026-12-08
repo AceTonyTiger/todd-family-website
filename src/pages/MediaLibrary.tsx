@@ -3,7 +3,7 @@ import { demoMediaAlbums, demoMediaItems, demoMediaPeople, type MediaAlbum, type
 import './media-library.css'
 import type { LocalArchiveSyncSummary } from '../lib/localArchiveSync'
 import { formatArchiveSyncSummary, localArchiveSyncEnabled } from '../lib/localArchiveSync'
-import { isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from '../lib/externalVideoLink'
+import { googleDrivePreviewUrl, isAllowedEditedVideoPreview, MAX_PRIVATE_VIDEO_PREVIEW_BYTES, validateExternalVideoUrl } from '../lib/externalVideoLink'
 
 type LibraryView = 'grid' | 'list'
 type MediaSort = 'newest' | 'oldest' | 'recent' | 'alphabetical'
@@ -11,10 +11,10 @@ type LoadState = 'loading' | 'error' | 'ready'
 export type ArchiveMediaData = {
   items: MediaItem[]
   albums: MediaAlbum[]
-  people: Array<{ id: string; name: string; searchNames: string[] }>
+  people: Array<{ id: string; name: string; searchNames: string[]; birthYear?: number | null }>
   events: Array<{ id: string; title: string; type: string; dateLabel: string }>
   locations: Array<{ id: string; label: string; placeText: string }>
-  reviews: Array<{ id: string; tag: string; type: string; candidates: number; candidateIds: string[]; mediaId: string }>
+  reviews: Array<{ id: string; tag: string; type: string; candidates: number; candidateIds: string[]; mediaId: string; status: 'needs_review' | 'resolved' | 'ignored'; matchedPersonId?: string | null }>
   canEdit: boolean
   onSync: () => Promise<LocalArchiveSyncSummary>
   onPersonClick: (id: string) => void
@@ -29,7 +29,7 @@ export type ArchiveMediaData = {
   onIgnoreTag: (reviewId: string) => Promise<void>
   onRefreshPreview: (mediaId: string) => Promise<string>
   onRefreshOriginal: (mediaId: string) => Promise<string>
-  onCreateExternalVideo?: (input: { title: string; description: string; externalVideoUrl: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; thumbnailMediaId: string; previewFile?: File; sensitivity: string }) => Promise<MediaItem>
+  onCreateExternalVideo?: (input: { title: string; description: string; externalVideoUrl: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; thumbnailMediaId: string; finderTags: string; thumbnailFile?: File; sourceVideoFile?: File; previewFile?: File; sensitivity: string }) => Promise<MediaItem>
 }
 type Props = {
   initialType?: MediaKind | 'all'
@@ -61,6 +61,34 @@ function dateFacet(item: MediaItem) {
   if (item.datePrecision === 'unknown') return 'unknown'
   if (item.datePrecision === 'approximate') return 'approximate'
   return item.year ? `decade:${Math.floor(item.year / 10) * 10}` : 'unknown'
+}
+
+async function makeLocalVideoThumbnail(file: File): Promise<File> {
+  const url = URL.createObjectURL(file)
+  const video = document.createElement('video')
+  video.muted = true; video.preload = 'metadata'; video.src = url
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('timeout')), 15000)
+      video.onloadedmetadata = () => {
+        const frameTime = Number.isFinite(video.duration) && video.duration > 1 ? Math.min(1, video.duration / 2) : 0
+        if (frameTime === 0) { window.clearTimeout(timer); resolve(); return }
+        video.onseeked = () => { window.clearTimeout(timer); resolve() }
+        video.currentTime = frameTime
+      }
+      video.onerror = () => { window.clearTimeout(timer); reject(new Error('decode')) }
+    })
+    if (!video.videoWidth || !video.videoHeight) throw new Error('frame')
+    const scale = Math.min(1, 640 / video.videoWidth)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86))
+    if (!blob) throw new Error('encode')
+    return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-thumbnail.jpg`, { type: 'image/jpeg' })
+  } finally {
+    video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url)
+  }
 }
 
 export function MediaLibrary({ initialType = 'all', initialMediaId = '', initialPhotoQueueIds = [], onInitialMediaOpened, loadState = 'ready', errorMessage = 'The media library could not be loaded.', onRetry, items = demoMediaItems, canDownload = true, archive }: Props) {
@@ -101,16 +129,18 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   const [editExternalVideoUrl, setEditExternalVideoUrl] = useState('')
   const [editSensitivity, setEditSensitivity] = useState('sensitive')
   const [showExternalVideoForm, setShowExternalVideoForm] = useState(false)
-  const [newVideo, setNewVideo] = useState({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [] as string[], thumbnailMediaId: '', sensitivity: 'sensitive' })
+  const [newVideo, setNewVideo] = useState({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [] as string[], thumbnailMediaId: '', finderTags: '', sensitivity: 'general' })
   const [newVideoPreview, setNewVideoPreview] = useState<File | undefined>()
+  const [newVideoSource, setNewVideoSource] = useState<File | undefined>()
+  const [newVideoThumbnail, setNewVideoThumbnail] = useState<File | undefined>()
   const [editStatus, setEditStatus] = useState('')
   const [editError, setEditError] = useState('')
   const [saving, setSaving] = useState(false)
   const [tagSearch, setTagSearch] = useState('')
   const [tagTargets, setTagTargets] = useState<Record<string, string>>({})
   const [expandedTagMediaId, setExpandedTagMediaId] = useState<string | null>(null)
-  const [tagReviewExpanded, setTagReviewExpanded] = useState(false)
-  const [reviewLimit, setReviewLimit] = useState(10)
+  const [reviewLimit, setReviewLimit] = useState(40)
+  const [reviewFilter, setReviewFilter] = useState<'unresolved' | 'partial' | 'completed'>('unresolved')
   const [reviewRows, setReviewRows] = useState(archive?.reviews ?? [])
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const viewerElementRef = useRef<HTMLElement>(null)
@@ -321,12 +351,14 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     const externalVideoUrl = validateExternalVideoUrl(newVideo.externalVideoUrl)
     if (!externalVideoUrl) { setEditError('Use an HTTPS Google Drive or Dropbox sharing URL.'); return }
     if (newVideoPreview && !isAllowedEditedVideoPreview(newVideoPreview)) { setEditError(`Choose an MP4 preview clip no larger than ${Math.round(MAX_PRIVATE_VIDEO_PREVIEW_BYTES / 1024 / 1024)} MB.`); return }
+    if (newVideoSource && !newVideoThumbnail) { setEditError('A thumbnail could not be generated from this local video. Try a browser-compatible MP4 or choose a thumbnail from the existing archive.'); return }
     setSaving(true); setEditError('')
     try {
-      const item = await archive.onCreateExternalVideo({ ...newVideo, title: newVideo.title.trim(), description: newVideo.description.trim(), externalVideoUrl, previewFile: newVideoPreview })
+      const item = await archive.onCreateExternalVideo({ ...newVideo, title: newVideo.title.trim(), description: newVideo.description.trim(), externalVideoUrl, previewFile: newVideoPreview, sourceVideoFile: newVideoSource, thumbnailFile: newVideoThumbnail })
       setMedia((current) => [item, ...current]); setShowExternalVideoForm(false)
-      setNewVideo({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [], thumbnailMediaId: '', sensitivity: 'sensitive' })
+      setNewVideo({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [], thumbnailMediaId: '', finderTags: '', sensitivity: 'general' })
       setNewVideoPreview(undefined)
+      setNewVideoSource(undefined); setNewVideoThumbnail(undefined)
       setEditStatus('External video entry created.')
     } catch (error) { setEditError(error instanceof Error ? error.message : 'External video entry could not be created.') }
     finally { setSaving(false) }
@@ -372,7 +404,7 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     if (!targetId || selectedType !== type) { setEditError('Choose a record to link this Finder tag to.'); return }
     try {
       await archive.onResolveTag(review.id, type, targetId)
-      setReviewRows((current) => current.filter((row) => row.id !== review.id))
+      setReviewRows((current) => current.map((row) => row.id === review.id ? { ...row, status: 'resolved' } : row))
       if (type === 'person') {
         const person = archive.people.find((entry) => entry.id === targetId)
         if (person) setMedia((current) => current.map((item) => item.id === review.mediaId ? { ...item, people: item.people.includes(person.name) ? item.people : [...item.people, person.name], personIds: [...(item.personIds ?? []), targetId] } : item))
@@ -410,14 +442,16 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
       {(syncSummary || syncError) && <p className={syncError ? 'media-inline-error' : 'media-sync-summary'} role={syncError ? 'alert' : 'status'}>{syncError || syncSummary}</p>}
       {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
       {showExternalVideoForm && archive?.canEdit && <form className="media-album-form hybrid-video-form" aria-label="Add external video form" onSubmit={(event) => void createExternalVideo(event)}>
-        <p className="eyebrow">Private preview + external recording</p><h2>Add a video entry</h2><p>The full-length recording stays in Drive or Dropbox. You may optionally upload one edited MP4 preview (up to 15 MB) to private Supabase Storage.</p>
+        <p className="eyebrow">Google Drive home movie</p><h2>Add a video entry</h2><p>The original stays on your Mac and in Drive. Selecting it here generates and uploads only a still thumbnail to private Supabase Storage.</p>
         <label>Title<input required maxLength={180} value={newVideo.title} onChange={(event) => setNewVideo((value) => ({ ...value, title: event.target.value }))} /></label>
         <label>Description<textarea rows={2} value={newVideo.description} onChange={(event) => setNewVideo((value) => ({ ...value, description: event.target.value }))} /></label>
-        <label>Google Drive or Dropbox sharing URL<input type="url" required placeholder="https://drive.google.com/file/d/…" value={newVideo.externalVideoUrl} onChange={(event) => setNewVideo((value) => ({ ...value, externalVideoUrl: event.target.value }))} /><small>HTTPS sharing links only. Provider access must be restricted to the same family audience.</small></label>
+        <label>Google Drive file sharing URL<input type="url" required placeholder="https://drive.google.com/file/d/…/view?usp=sharing" value={newVideo.externalVideoUrl} onChange={(event) => setNewVideo((value) => ({ ...value, externalVideoUrl: event.target.value }))} /><small>Use the individual file’s Share → Copy link URL. The link is saved only in the private Supabase database.</small></label>
         <label>Website access<select value={newVideo.sensitivity} onChange={(event) => setNewVideo((value) => ({ ...value, sensitivity: event.target.value }))}><option value="sensitive">Administrators only</option><option value="general">Active family members</option></select><small>Family members can only see links permitted by this media record’s privacy rules.</small></label>
         <label>Short edited preview <span className="media-optional">Optional · MP4, maximum 15 MB</span><input type="file" accept="video/mp4,.mp4" onChange={(event) => setNewVideoPreview(event.target.files?.[0])} /><small>Choose only a trimmed preview clip. Full-length recordings are not uploaded here.</small></label>
+        <label>Original local video<input type="file" accept="video/*,.mov,.mp4" onChange={(event) => { const file = event.target.files?.[0]; setNewVideoSource(file); setNewVideoThumbnail(undefined); if (file) void makeLocalVideoThumbnail(file).then(setNewVideoThumbnail).catch(() => setEditError('This video could not be decoded for thumbnail generation in this browser.')) }} /><small>The video file is read locally to create a still frame. Only the generated thumbnail is uploaded; the original is not.</small></label>
         <div className="media-form-row"><label>Recording date<input type="date" value={newVideo.dateValue} onChange={(event) => setNewVideo((value) => ({ ...value, dateValue: event.target.value }))} /></label><label>Date precision<select value={newVideo.datePrecision} onChange={(event) => setNewVideo((value) => ({ ...value, datePrecision: event.target.value }))}><option value="unknown">Unknown</option><option value="exact">Exact</option><option value="approximate">Approximate</option></select></label></div>
         <label>Date description<input value={newVideo.dateText} onChange={(event) => setNewVideo((value) => ({ ...value, dateText: event.target.value }))} placeholder="Approximate date or descriptive range" /></label>
+        <label>Finder tags <span className="media-optional">Optional · one per line</span><textarea rows={2} value={newVideo.finderTags} onChange={(event) => setNewVideo((value) => ({ ...value, finderTags: event.target.value }))} placeholder="Copy the tags from Finder" /></label>
         <label>Location<select value={newVideo.locationId} onChange={(event) => setNewVideo((value) => ({ ...value, locationId: event.target.value }))}><option value="">Location unknown</option>{archive.locations.map((location) => <option key={location.id} value={location.id}>{location.label}</option>)}</select></label>
         <label>Thumbnail from existing media <span className="media-optional">Optional</span><select value={newVideo.thumbnailMediaId} onChange={(event) => setNewVideo((value) => ({ ...value, thumbnailMediaId: event.target.value }))}><option value="">No thumbnail</option>{media.filter((item) => item.thumbnail && item.kind !== 'audio').map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <fieldset><legend>Associated family members</legend>{archive.people.map((person) => <label key={person.id}><input type="checkbox" checked={newVideo.personIds.includes(person.id)} onChange={(event) => setNewVideo((value) => ({ ...value, personIds: event.target.checked ? [...value.personIds, person.id] : value.personIds.filter((id) => id !== person.id) }))} />{person.name}</label>)}</fieldset>
@@ -487,7 +521,58 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
               </article>)}
             </div>}
       </section>
-      {archive?.canEdit && reviewRows.length > 0 && <section className="media-tag-review" aria-labelledby="tag-review-title"><p className="eyebrow">Finder tags · administrator review</p><h2 id="tag-review-title">Unresolved photograph tags <span>{reviewRows.length}</span></h2><p>Original Finder text is preserved. Review the photograph and possible matches; no uncertain identity is linked automatically.</p><button type="button" className="media-tag-review-toggle" aria-expanded={tagReviewExpanded} onClick={() => setTagReviewExpanded((value) => !value)}>{tagReviewExpanded ? 'Close tag review' : 'Review unmatched tags'}</button>{tagReviewExpanded && <><ul>{reviewRows.slice(0, reviewLimit).map((review) => { const item = media.find((entry) => entry.id === review.mediaId); const suggested = archive.people.filter((person) => review.candidateIds.includes(person.id)); return <li className="media-tag-review-item" key={review.id}><button className="tag-review-thumbnail" type="button" onClick={() => openMedia(review.mediaId)} aria-label={`View photograph for tag ${review.tag}`}>{item?.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" decoding="async" onError={() => void refreshPreview(item.id)} /> : <span>▧</span>}</button><div className="tag-review-copy"><strong>{review.tag}</strong><span>{review.type === 'person' ? review.candidates > 1 ? `${review.candidates} possible family member matches` : 'No exact family member match' : review.type === 'event' ? 'No exact event match' : review.type === 'location' ? 'No exact location match' : 'Unmatched Finder tag'}</span>{suggested.length > 0 && <small>Suggested records: {suggested.map((person) => person.name).join(', ')}</small>}</div><label><select aria-label={`Resolve Finder tag ${review.tag}`} value={tagTargets[review.id] ?? ''} onChange={(event) => setTagTargets((current) => ({ ...current, [review.id]: event.target.value }))}><option value="">Leave unresolved / choose…</option>{suggested.length > 0 && <optgroup label="Suggested family members">{suggested.map((person) => <option key={person.id} value={`person:${person.id}`}>{person.name}</option>)}</optgroup>}<optgroup label="All family members">{archive.people.map((person) => <option key={person.id} value={`person:${person.id}`}>{person.name}{person.searchNames.length ? ` · ${person.searchNames.join(', ')}` : ''}</option>)}</optgroup><optgroup label="Events">{archive.events.map((event) => <option key={event.id} value={`event:${event.id}`}>{event.title}</option>)}</optgroup><optgroup label="Locations">{archive.locations.map((location) => <option key={location.id} value={`location:${location.id}`}>{location.label}</option>)}</optgroup></select></label><button type="button" disabled={!tagTargets[review.id]} onClick={() => { const [type, id] = (tagTargets[review.id] ?? '').split(':'); if (id && ['person','event','location'].includes(type)) void resolveReview(review, type as 'person'|'event'|'location') }}>Link</button><button type="button" onClick={() => void archive.onIgnoreTag(review.id).then(() => setReviewRows((current) => current.filter((row) => row.id !== review.id))).catch((error: Error) => setEditError(error.message))}>Ignore</button></li> })}</ul>{reviewRows.length > reviewLimit && <button type="button" className="media-tag-review-toggle" onClick={() => setReviewLimit((current) => current + 10)}>Load next {Math.min(10, reviewRows.length - reviewLimit)} unmatched tags</button>}</>}</section>}
+      {archive?.canEdit && reviewRows.length > 0 && (() => {
+        const groups = new Map<string, typeof reviewRows>()
+        for (const row of reviewRows) groups.set(row.mediaId, [...(groups.get(row.mediaId) ?? []), row])
+        const allGroups = [...groups.entries()].map(([mediaId, rows]) => ({ mediaId, rows, item: media.find((entry) => entry.id === mediaId) }))
+          .filter((group) => group.item?.kind === 'photo')
+        const awaiting = allGroups.filter((group) => group.rows.some((row) => row.status === 'needs_review'))
+        const remainingTags = reviewRows.filter((row) => row.status === 'needs_review').length
+        const filtered = allGroups.filter((group) => {
+          const pending = group.rows.some((row) => row.status === 'needs_review')
+          const done = group.rows.every((row) => row.status !== 'needs_review')
+          const partial = pending && group.rows.some((row) => row.status === 'resolved')
+          return reviewFilter === 'unresolved' ? pending && !partial : reviewFilter === 'partial' ? partial : done
+        })
+        return <section className="media-tag-review" aria-labelledby="tag-review-title">
+          <div className="tag-review-heading"><div><p className="eyebrow">Finder tags · administrator review</p><h2 id="tag-review-title">Photo Albums — Tag Review</h2><p>Each photograph appears once. Confirm suggested identities manually; unresolved tags stay in the review queue.</p></div><div className="tag-review-counts"><strong>{awaiting.length}</strong><span>photographs awaiting review</span><strong>{remainingTags}</strong><span>unresolved tags remaining</span></div></div>
+          <div className="tag-review-filters" role="group" aria-label="Filter photographs by tag review status">
+            {([['unresolved','Unresolved'],['partial','Partially matched'],['completed','Completed']] as const).map(([value,label]) => <button key={value} type="button" aria-pressed={reviewFilter === value} onClick={() => setReviewFilter(value)}>{label}<span>{value === 'unresolved' ? awaiting.filter((group) => !group.rows.some((row) => row.status === 'resolved')).length : value === 'partial' ? allGroups.filter((group) => group.rows.some((row) => row.status === 'needs_review') && group.rows.some((row) => row.status === 'resolved')).length : allGroups.filter((group) => group.rows.every((row) => row.status !== 'needs_review')).length}</span></button>)}
+          </div>
+          <div className="tag-review-list">{filtered.slice(0, reviewLimit).map(({ mediaId, rows, item }) => {
+            if (!item) return null
+            const pendingRows = rows.filter((row) => row.status === 'needs_review')
+            const assignedNames = item.people.length ? item.people.join(', ') : 'No family members linked yet'
+            return <article className="tag-review-photo" key={mediaId}>
+              <button className="tag-review-photo-thumb" type="button" onClick={() => openMedia(mediaId)} aria-label={`Enlarge ${item.originalFilename || item.title}`}>
+                {item.thumbnail || item.image ? <img src={item.thumbnail || item.image} alt="" loading="lazy" decoding="async" onError={() => void refreshPreview(mediaId)} /> : <span>Photograph</span>}
+              </button>
+              <div className="tag-review-photo-main">
+                <header><div><h3>{item.originalFilename || item.title}</h3><p>{item.title}</p></div><span className={`tag-review-status ${pendingRows.length ? rows.some((row) => row.status === 'resolved') ? 'partial' : 'pending' : 'done'}`}>{pendingRows.length ? rows.some((row) => row.status === 'resolved') ? 'Partially matched' : 'Unresolved' : 'Completed'}</span></header>
+                <dl><div><dt>Existing Finder tags</dt><dd>{rows.map((row) => row.tag).join(' · ') || 'None recorded'}</dd></div><div><dt>Linked family members</dt><dd>{assignedNames}</dd></div></dl>
+                <div className="tag-review-tag-list">{rows.map((review) => {
+                  const suggested = archive.people.filter((person) => review.candidateIds.includes(person.id))
+                  const query = tagSearch.trim().toLocaleLowerCase()
+                  const options = archive.people.filter((person) => `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(query))
+                  return <section className="tag-review-tag" key={review.id}>
+                    <div className="tag-review-tag-copy"><strong>{review.tag}</strong><span>{review.status === 'resolved' ? 'Manually confirmed' : review.status === 'ignored' ? 'Removed from review' : suggested.length ? `Suggested matches: ${suggested.map((person) => person.name + (person.birthYear ? ` (${person.birthYear})` : '')).join(', ')}` : 'No suggested match'}</span></div>
+                    {review.status === 'needs_review' && <div className="tag-review-actions">
+                      <label className="tag-review-search">Search family members<input type="search" value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="Search names or alternate names" /></label>
+                      <label className="tag-review-select">Family member<select aria-label={`Family member for ${review.tag}`} value={tagTargets[review.id] ?? ''} onChange={(event) => setTagTargets((current) => ({ ...current, [review.id]: event.target.value ? `person:${event.target.value}` : '' }))}><option value="">Choose a person…</option>{suggested.length > 0 && <optgroup label="Suggested matches (manual confirmation required)">{suggested.filter((person) => !query || `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(query)).map((person) => <option key={`s-${person.id}`} value={person.id}>{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}</option>)}</optgroup>}<optgroup label="All family members">{options.filter((person) => !suggested.some((match) => match.id === person.id)).map((person) => <option key={person.id} value={person.id}>{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}{person.searchNames.length ? ` · ${person.searchNames.join(', ')}` : ''}</option>)}</optgroup></select></label>
+                      <button type="button" className="tag-review-assign" disabled={!tagTargets[review.id]} onClick={() => void resolveReview(review, 'person')}>Assign Person</button>
+                      <button type="button" className="tag-review-add-person" onClick={() => { setExpandedTagMediaId(mediaId); setTagSearch(''); document.querySelector(`[data-tag-person-tools="${mediaId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) }}>Add Another Person</button>
+                      <button type="button" className="tag-review-remove" onClick={() => void archive.onIgnoreTag(review.id).then(() => setReviewRows((current) => current.map((row) => row.id === review.id ? { ...row, status: 'ignored' } : row))).catch((error: Error) => setEditError(error.message))}>Remove Tag</button>
+                      <button type="button" className="tag-review-leave" onClick={() => setTagTargets((current) => ({ ...current, [review.id]: '' }))}>Leave Unresolved</button>
+                    </div>}
+                  </section>
+                })}</div>
+                <div className="tag-review-person-tools" data-tag-person-tools={mediaId}><button type="button" className="media-tag-toggle" aria-expanded={expandedTagMediaId === mediaId} onClick={() => { setExpandedTagMediaId((current) => current === mediaId ? null : mediaId); setTagSearch('') }}>Add another person to this photograph <span>({item.people.length} linked)</span></button>{expandedTagMediaId === mediaId && <div className="tag-review-person-picker"><label>Search family members<input type="search" value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="Search names" /></label>{archive.people.filter((person) => `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(tagSearch.trim().toLocaleLowerCase())).map((person) => <label className="tag-review-person-option" key={person.id}><input type="checkbox" checked={(item.personIds ?? []).includes(person.id)} onChange={() => { const selected = !(item.personIds ?? []).includes(person.id); void archive.onTogglePerson(mediaId, person.id, selected).then(() => setMedia((current) => current.map((entry) => entry.id !== mediaId ? entry : { ...entry, personIds: selected ? [...new Set([...(entry.personIds ?? []), person.id])] : (entry.personIds ?? []).filter((id) => id !== person.id), people: selected ? [...new Set([...entry.people, person.name])] : entry.people.filter((name) => name !== person.name) }))).catch((error: Error) => setEditError(error.message)) }} />{person.name}{person.birthYear ? ` · b. ${person.birthYear}` : ''}</label>)}</div>}</div>
+              </div>
+            </article>
+          })}{filtered.length === 0 && <p className="tag-review-empty">No photographs in this status.</p>}</div>
+          {filtered.length > reviewLimit && <button type="button" className="media-tag-review-toggle" onClick={() => setReviewLimit((current) => current + 40)}>Load more photographs ({filtered.length - reviewLimit} remaining)</button>}
+        </section>
+      })()}
       <p className="media-privacy-note"><span aria-hidden="true">◇</span> {archive ? 'Short edited preview clips and thumbnails use private Supabase Storage. Full-length recordings stay with their approved external provider; archive originals are preserved.' : 'Synthetic preview only. The original family archive has not been accessed; this screen does not upload or save media.'}</p>
     </div>
 
@@ -511,12 +596,12 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
             <div className="media-photo-canvas"><img key={selectedMedia.id} src={selectedMedia.image} alt={selectedMedia.alt} style={{ transform: `scale(${zoom})` }} onError={() => setViewerError(true)} />{viewerError && <div className="media-viewer-error" role="alert"><strong>Photograph unavailable.</strong><span>Try reloading the preview or close this viewer.</span><button type="button" onClick={() => { setViewerError(false); setViewerRetry((value) => value + 1) }}>Retry</button></div>}</div>
           </>}
           {selectedMedia.kind === 'video' && selectedMedia.videoSrc && <video ref={videoPlayerRef} key={`${selectedMedia.id}-${viewerRetry}`} className="media-native-player" controls playsInline preload="none" poster={selectedMedia.image} aria-label={`Play video: ${selectedMedia.title}`} onError={() => setViewerError(true)} onCanPlay={() => setViewerError(false)}><source src={selectedMedia.videoSrc} type={selectedMedia.mimeType === 'video/quicktime' ? undefined : selectedMedia.mimeType} />Your browser does not support video playback.</video>}
-          {selectedMedia.kind === 'video' && !selectedMedia.videoSrc && <div className="media-external-video-placeholder">{selectedMedia.thumbnail && <img src={selectedMedia.thumbnail} alt="" /> }<span aria-hidden="true">▷</span><p>{selectedMedia.thumbnail ? 'External full-length recording' : 'Video recording'}</p></div>}
+          {selectedMedia.kind === 'video' && !selectedMedia.videoSrc && googleDrivePreviewUrl(selectedMedia.externalVideoUrl ?? '') ? <iframe className="media-drive-embed" src={googleDrivePreviewUrl(selectedMedia.externalVideoUrl ?? '')!} title={`Play ${selectedMedia.title} from Google Drive`} allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-presentation" /> : selectedMedia.kind === 'video' && !selectedMedia.videoSrc && <div className="media-external-video-placeholder">{selectedMedia.thumbnail && <img src={selectedMedia.thumbnail} alt="" /> }<span aria-hidden="true">▷</span><p>{selectedMedia.thumbnail ? 'External full-length recording' : 'Video recording'}</p></div>}
           {selectedMedia.kind === 'audio' && <div className="media-audio-canvas"><span aria-hidden="true">♫</span><p>{archive ? 'Audio recording' : 'Generated sample recording'}</p>{selectedMedia.audioSrc && <audio ref={audioPlayerRef} key={`${selectedMedia.id}-${viewerRetry}`} controls preload="none" src={selectedMedia.audioSrc} aria-label={`Play audio: ${selectedMedia.title}`} onError={() => setViewerError(true)} onCanPlay={() => setViewerError(false)}>Your browser does not support audio playback.</audio>}</div>}
           {viewerError && selectedMedia.kind !== 'photo' && <div className="media-viewer-error media-player-error" role="alert"><strong>{kindLabel[selectedMedia.kind]} unavailable.</strong><span>The sample media could not be played.</span><button type="button" onClick={() => { setViewerError(false); setViewerRetry((value) => value + 1) }}>Retry playback</button></div>}
         </div>
         <div className="media-dialog-content"><p className="eyebrow">{kindIcon[selectedMedia.kind]} {kindLabel[selectedMedia.kind]} · {archive ? 'private archive' : 'synthetic example'}</p><h2 id="media-dialog-title">{selectedMedia.title}</h2><p id="media-dialog-description" className="media-viewer-description">{selectedMedia.description}</p>
-          {selectedMedia.kind === 'video' && selectedMedia.externalVideoUrl && <a className="media-primary media-watch-full" href={selectedMedia.externalVideoUrl} target="_blank" rel="noopener noreferrer">Watch Full Video <span>↗</span></a>}
+          {selectedMedia.kind === 'video' && selectedMedia.externalVideoUrl && <a className="media-primary media-watch-full" href={selectedMedia.externalVideoUrl} target="_blank" rel="noopener noreferrer">Open in {googleDrivePreviewUrl(selectedMedia.externalVideoUrl) ? 'Google Drive' : 'video provider'} <span>↗</span></a>}
           {selectedMedia.kind === 'photo' && <p className="media-keyboard-hint">Keyboard: ← / → browse · + / − zoom · 0 reset · Esc close</p>}
           {selectedMedia.story && <section className="media-story-note"><p className="eyebrow">Scrapbook story</p><p>{selectedMedia.story}</p></section>}
           <dl><div><dt>Date</dt><dd>{selectedMedia.dateLabel}{selectedMedia.datePrecision === 'approximate' && <small> Approximate date</small>}{selectedMedia.datePrecision === 'unknown' && <small> Date not recorded</small>}</dd></div><div><dt>Location</dt><dd>{selectedMedia.location || 'Location unknown'}</dd></div><div><dt>Album</dt><dd>{albums.find((album) => album.id === selectedMedia.albumId)?.title ?? 'Unsorted'}</dd></div><div><dt>Family members</dt><dd>{selectedMedia.people.length ? archive ? selectedMedia.people.map((person, index) => { const id = selectedMedia.personIds?.[index] ?? archive.people.find((entry) => entry.name === person)?.id; return <span key={`${person}-${id}`}>{index > 0 && ', '}{id ? <button className="media-person-link" type="button" onClick={() => { closeViewer(); archive.onPersonClick(id) }}>{person}</button> : person}</span> }) : selectedMedia.people.join(', ') : 'No person tagged'}</dd></div></dl>

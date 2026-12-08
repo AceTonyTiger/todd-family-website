@@ -6,7 +6,7 @@ import { syncLocalFamilyArchive } from '../lib/localArchiveSync'
 import { isAllowedEditedVideoPreview, validateExternalVideoUrl } from '../lib/externalVideoLink'
 import { MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
 
-type MemberRow = { id: string; given_names: string; surname: string; maiden_or_previous_names: string[]; alternate_names: string[] }
+type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; maiden_or_previous_names: string[]; alternate_names: string[] }
 type MediaRow = { id: string; media_kind: 'photo' | 'video' | 'audio'; title: string; description: string; historical_story: string; object_path: string | null; bucket_id: string; thumbnail_object_path: string | null; external_video_url: string | null; sensitivity: 'general' | 'sensitive' | 'child'; original_filename: string | null; captured_date: string | null; captured_date_text: string | null; captured_date_precision: string; location_id: string | null; album_id: string | null; family_media_people: Array<{ family_member_id: string }>; family_media_events: Array<{ event_id: string }>; family_media_unidentified_people: Array<{ id: string }> }
 
 function displayName(member: MemberRow) { return `${member.given_names} ${member.surname}`.trim() }
@@ -45,11 +45,11 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
     setLoading(true); setError('')
     const [mediaResult, peopleResult, eventResult, locationResult, albumResult, reviewResult] = await Promise.all([
       client.from('family_media_references').select('id,media_kind,title,description,historical_story,object_path,bucket_id,thumbnail_object_path,external_video_url,sensitivity,original_filename,captured_date,captured_date_text,captured_date_precision,location_id,album_id,family_media_people(family_member_id),family_media_events(event_id),family_media_unidentified_people(id)').eq('family_id', familyId).order('created_at', { ascending: false }),
-      client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
+      client.from('family_members').select('id,given_names,surname,birth_date,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
       client.from('family_events').select('id,title,event_type,event_date,event_date_text,place_text,sensitivity,moderation_status').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
       client.from('family_locations').select('id,label,place_text,address_display_mode,display_address,moderation_status').eq('family_id', familyId).order('label'),
       client.from('family_media_albums').select('id,title,description').eq('family_id', familyId).order('title'),
-      isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id').eq('family_id', familyId).eq('review_status', 'needs_review').order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
+      isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id,matched_family_member_id').eq('family_id', familyId).in('review_status', ['needs_review','resolved','ignored']).order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
     ])
     if (mediaResult.error || peopleResult.error || eventResult.error || locationResult.error || albumResult.error || reviewResult.error) {
       setError('The private local media records are unavailable. Check the local Supabase stack and family permissions.'); setLoading(false); return
@@ -84,7 +84,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         const linkedLocation = visibleLocations.find((location: any) => location.id === row.location_id)
         return {
           id: row.id, kind: row.media_kind, title: row.title || 'Untitled archive item', description: row.description,
-          image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, alt: row.title || 'Private family archive media', albumId: row.album_id ?? '', dateLabel,
+          image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, originalFilename: row.original_filename ?? undefined, alt: row.title || 'Private family archive media', albumId: row.album_id ?? '', dateLabel,
           datePrecision: precision, year, dateText: row.captured_date_text ?? '', dateValue: row.captured_date ?? '', location: linkedLocation?.label ?? '', people: row.family_media_people.map((link) => nameById.get(link.family_member_id)).filter((name): name is string => Boolean(name)),
           addedAt: '', story: row.historical_story,
           personIds: row.family_media_people.map((link) => link.family_member_id), eventIds: row.family_media_events.map((link) => link.event_id),
@@ -95,10 +95,10 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
       setData({
         items,
         albums: albumResult.data ?? [],
-        people: people.map((person) => ({ id: person.id, name: displayName(person), searchNames: [...(person.maiden_or_previous_names ?? []), ...(person.alternate_names ?? [])] })),
+        people: people.map((person) => ({ id: person.id, name: displayName(person), searchNames: [...(person.maiden_or_previous_names ?? []), ...(person.alternate_names ?? [])], birthYear: person.birth_date ? Number(person.birth_date.slice(0, 4)) : null })),
         events: visibleEvents.map((event: any) => ({ id: event.id, title: event.title, type: event.event_type, dateLabel: event.event_date_text || event.event_date || 'Date unknown' })),
         locations: visibleLocations.map((location: any) => ({ id: location.id, label: location.label, placeText: location.place_text ?? '' })),
-        reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id })),
+        reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id, status: review.review_status, matchedPersonId: review.matched_family_member_id })),
         canEdit: isAdmin,
         onSync: async () => {
           if (!client) throw new Error('The local archive session is unavailable.')
@@ -119,31 +119,46 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
           if (!externalUrl) throw new Error('Use an HTTPS Google Drive or Dropbox sharing URL.')
           if (input.previewFile && !isAllowedEditedVideoPreview(input.previewFile)) throw new Error('Only MP4 preview clips up to 15 MB can be stored privately.')
           const objectPath = input.previewFile ? `${familyId}/edited-previews/${crypto.randomUUID()}.mp4` : null
+          const thumbnailRow = mediaRows.find((row) => row.id === input.thumbnailMediaId && row.thumbnail_object_path)
+          const thumbnailPath = input.thumbnailFile ? `${familyId}/thumbnails/external-${crypto.randomUUID()}.jpg` : thumbnailRow?.thumbnail_object_path ?? null
+          if (input.thumbnailFile && thumbnailPath) {
+            const { error: thumbnailError } = await client.storage.from('family-archive-private').upload(thumbnailPath, input.thumbnailFile, { contentType: 'image/jpeg', upsert: false })
+            if (thumbnailError) throw new Error('The private video thumbnail could not be uploaded.')
+          }
           if (input.previewFile && objectPath) {
             const { error: uploadError } = await client.storage.from('family-archive-private').upload(objectPath, input.previewFile, { contentType: 'video/mp4', upsert: false })
-            if (uploadError) throw new Error('The private preview upload was rejected. Check the 15 MB limit and administrator Storage permission.')
+            if (uploadError) { if (input.thumbnailFile && thumbnailPath) await client.storage.from('family-archive-private').remove([thumbnailPath]); throw new Error('The private preview upload was rejected. Check the 15 MB limit and administrator Storage permission.') }
           }
-          const thumbnailRow = mediaRows.find((row) => row.id === input.thumbnailMediaId && row.thumbnail_object_path)
           const { data: created, error: createError } = await client.from('family_media_references').insert({
             family_id: familyId, media_kind: 'video', bucket_id: 'family-archive-private', object_path: objectPath,
-            external_video_url: externalUrl, thumbnail_object_path: thumbnailRow?.thumbnail_object_path ?? null,
+            external_video_url: externalUrl, thumbnail_object_path: thumbnailPath,
             title: input.title, description: input.description, captured_date: input.dateValue || null,
             captured_date_text: input.dateText || null, captured_date_precision: input.datePrecision,
             location_id: input.locationId || null, sensitivity: input.sensitivity, created_by: user?.id,
-            file_size_bytes: input.previewFile?.size ?? null, original_filename: input.previewFile?.name ?? null,
+            file_size_bytes: input.sourceVideoFile?.size ?? input.previewFile?.size ?? null, original_filename: input.sourceVideoFile?.name ?? input.previewFile?.name ?? null,
           }).select('id').single()
           if (createError || !created) {
-            if (objectPath) await client.storage.from('family-archive-private').remove([objectPath])
+            const paths = [objectPath, input.thumbnailFile ? thumbnailPath : null].filter((value): value is string => Boolean(value))
+            if (paths.length) await client.storage.from('family-archive-private').remove(paths)
             throw new Error('The external video entry was rejected by the administrator media policy.')
           }
           if (input.personIds.length) {
             const { error: peopleError } = await client.from('family_media_people').insert(input.personIds.map((personId) => ({ family_id: familyId, media_id: created.id, family_member_id: personId, role: 'depicted' })))
             if (peopleError) throw new Error('The video entry was created, but its family member links could not be saved. Edit the entry to add links.')
           }
+          const finderTags = [...new Set(input.finderTags.split(/\r?\n/).map((tag) => tag.trim()).filter(Boolean))]
+          if (finderTags.length) {
+            const { error: tagsError } = await client.from('family_media_tag_reviews').insert(finderTags.map((tag) => ({ family_id: familyId, media_id: created.id, tag_text: tag, tag_kind: 'unknown', review_status: 'needs_review' })))
+            if (tagsError) throw new Error('The video entry was created, but its Finder tags could not be queued for review.')
+          }
           const linkedLocation = locationResult.data?.find((location: any) => location.id === input.locationId)
           const linkedPeople = input.personIds.map((id) => people.find((person) => person.id === id)).filter((person): person is MemberRow => Boolean(person))
-          const thumbnailUrl = thumbnailRow ? thumbnailUrls[thumbnailRow.id] ?? '' : ''
-          return { id: created.id, kind: 'video' as const, title: input.title, description: input.description, story: '', image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, alt: input.title || 'External family video', albumId: '', dateLabel: input.dateText || (input.dateValue || 'Date unknown'), datePrecision: input.datePrecision === 'approximate' ? 'approximate' as const : input.datePrecision === 'unknown' ? 'unknown' as const : 'exact' as const, year: input.dateValue ? Number(input.dateValue.slice(0, 4)) : undefined, location: linkedLocation?.label ?? '', people: linkedPeople.map(displayName), addedAt: new Date().toISOString(), personIds: input.personIds, locationId: input.locationId || null, dateText: input.dateText, dateValue: input.dateValue, externalVideoUrl: externalUrl, hasPrivateOriginal: Boolean(objectPath), sensitivity: input.sensitivity as 'general' | 'sensitive' | 'child' }
+          let thumbnailUrl = thumbnailRow ? thumbnailUrls[thumbnailRow.id] ?? '' : ''
+          if (input.thumbnailFile && thumbnailPath) {
+            const { data: signed } = await client.storage.from('family-archive-private').createSignedUrl(thumbnailPath, 3600)
+            thumbnailUrl = signed?.signedUrl ?? ''
+          }
+          return { id: created.id, kind: 'video' as const, title: input.title, description: input.description, story: '', image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, originalFilename: input.sourceVideoFile?.name ?? input.previewFile?.name, alt: input.title || 'External family video', albumId: '', dateLabel: input.dateText || (input.dateValue || 'Date unknown'), datePrecision: input.datePrecision === 'approximate' ? 'approximate' as const : input.datePrecision === 'unknown' ? 'unknown' as const : 'exact' as const, year: input.dateValue ? Number(input.dateValue.slice(0, 4)) : undefined, location: linkedLocation?.label ?? '', people: linkedPeople.map(displayName), addedAt: new Date().toISOString(), personIds: input.personIds, locationId: input.locationId || null, dateText: input.dateText, dateValue: input.dateValue, externalVideoUrl: externalUrl, hasPrivateOriginal: Boolean(objectPath), sensitivity: input.sensitivity as 'general' | 'sensitive' | 'child' }
         },
         onUpdate: async (id, patch) => {
           const safeExternalLink = patch.externalVideoUrl ? validateExternalVideoUrl(patch.externalVideoUrl) : null
