@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MediaLibrary } from './MediaLibrary'
 import type { ArchiveMediaData } from './MediaLibrary'
@@ -38,6 +38,28 @@ describe('synthetic media library', () => {
     fireEvent.click(screen.getByRole('button', { name: /add external video/i }))
     expect(screen.getByRole('form', { name: 'Add external video form' })).toBeInTheDocument()
     expect(screen.getByLabelText(/short edited preview/i)).toHaveAttribute('type', 'file')
+  })
+
+  it('keeps private gallery cards on thumbnails and requests the original only when opened', async () => {
+    const original = 'https://private.invalid/full-resolution.jpg'
+    const photo = { ...demoMediaItems.find((item) => item.kind === 'photo')!, id: 'private-photo', image: 'https://private.invalid/thumbnail.jpg', thumbnail: 'https://private.invalid/thumbnail.jpg', hasPrivateOriginal: true }
+    const refreshOriginal = vi.fn(async () => original)
+    const archive = {
+      items: [photo], albums: [], people: [], events: [], locations: [], reviews: [], canEdit: false,
+      onSync: vi.fn(), onPersonClick: vi.fn(), onUpdate: vi.fn(), onTogglePerson: vi.fn(), onToggleEvent: vi.fn(),
+      onSetUnidentified: vi.fn(), onSetProfilePicture: vi.fn(), onCreateAlbum: vi.fn(), onAssignAlbum: vi.fn(),
+      onResolveTag: vi.fn(), onIgnoreTag: vi.fn(), onRefreshPreview: vi.fn(), onRefreshOriginal: refreshOriginal,
+    } as unknown as ArchiveMediaData
+    render(<MediaLibrary items={[photo]} archive={archive} />)
+    const thumbnail = document.querySelector<HTMLImageElement>('.media-card-image img')
+    expect(thumbnail).toHaveAttribute('src', photo.thumbnail)
+    expect(thumbnail).toHaveAttribute('loading', 'lazy')
+    expect(refreshOriginal).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`Open photograph: ${photo.title}`) }))
+    await waitFor(() => expect(refreshOriginal).toHaveBeenCalledWith(photo.id))
+    await waitFor(() => expect(document.querySelector('.media-photo-canvas img')).toHaveAttribute('src', original))
+    expect(document.querySelector('.media-card-image img')).toHaveAttribute('src', photo.thumbnail)
   })
 
   it('shows distinct media kinds, sample totals, unknown dates, and a real audio preview', () => {

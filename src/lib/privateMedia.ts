@@ -1,6 +1,32 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { getPrivateSessionValue } from './privateSessionCache'
 
 export const FAMILY_MEDIA_SIGNED_URL_TTL_SECONDS = 60
+const SIGNED_URL_CACHE_AGE_MS = (FAMILY_MEDIA_SIGNED_URL_TTL_SECONDS - 20) * 1000
+
+/** Cache short-lived private thumbnail links in memory for the signed-in session. */
+export function createCachedFamilyMediaThumbnailUrlMaps(
+  client: SupabaseClient,
+  familyId: string,
+  mediaIds: string[],
+  sessionScope: string,
+): Promise<Record<string, string>> {
+  const ids = [...new Set(mediaIds)].sort()
+  if (!ids.length) return Promise.resolve({})
+  const key = `private-media-thumbnails:${sessionScope}:${familyId}:${ids.join(',')}`
+  return getPrivateSessionValue(key, SIGNED_URL_CACHE_AGE_MS, () => createFamilyMediaThumbnailUrlMaps(client, familyId, ids))
+}
+
+/** Cache an original link only briefly; callers should request it only on open. */
+export function createCachedFamilyMediaSignedUrl(
+  client: SupabaseClient,
+  familyId: string,
+  mediaId: string,
+  sessionScope: string,
+): Promise<string> {
+  const key = `private-media-original:${sessionScope}:${familyId}:${mediaId}`
+  return getPrivateSessionValue(key, SIGNED_URL_CACHE_AGE_MS, () => createFamilyMediaSignedUrl(client, familyId, mediaId))
+}
 
 export async function createFamilyMediaPreviewUrls(
   client: SupabaseClient,
@@ -30,8 +56,10 @@ export async function createFamilyMediaPreviewUrlMaps(
 ): Promise<{ originalUrls: Record<string, string>; thumbnailUrls: Record<string, string> }> {
   const ids = [...new Set(mediaIds)]
   const result = { originalUrls: {} as Record<string, string>, thumbnailUrls: {} as Record<string, string> }
-  for (let start = 0; start < ids.length; start += 100) {
-    const batch = await createFamilyMediaPreviewUrls(client, familyId, ids.slice(start, start + 100), expiresInSeconds)
+  const batches = await Promise.all(Array.from({ length: Math.ceil(ids.length / 100) }, (_, index) =>
+    createFamilyMediaPreviewUrls(client, familyId, ids.slice(index * 100, (index + 1) * 100), expiresInSeconds),
+  ))
+  for (const batch of batches) {
     Object.assign(result.originalUrls, batch.originalUrls)
     Object.assign(result.thumbnailUrls, batch.thumbnailUrls)
   }
@@ -62,7 +90,10 @@ export async function createFamilyMediaThumbnailUrlMaps(
 ): Promise<Record<string, string>> {
   const ids = [...new Set(mediaIds)]
   const result: Record<string, string> = {}
-  for (let start = 0; start < ids.length; start += 100) Object.assign(result, await createFamilyMediaThumbnailUrls(client, familyId, ids.slice(start, start + 100), expiresInSeconds))
+  const batches = await Promise.all(Array.from({ length: Math.ceil(ids.length / 100) }, (_, index) =>
+    createFamilyMediaThumbnailUrls(client, familyId, ids.slice(index * 100, (index + 1) * 100), expiresInSeconds),
+  ))
+  for (const batch of batches) Object.assign(result, batch)
   return result
 }
 

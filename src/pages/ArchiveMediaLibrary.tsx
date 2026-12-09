@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { useViewAs } from '../auth/ViewAsContext'
-import { createFamilyMediaThumbnailUrls, createFamilyMediaSignedUrl } from '../lib/privateMedia'
+import { createCachedFamilyMediaSignedUrl, createCachedFamilyMediaThumbnailUrlMaps } from '../lib/privateMedia'
+import { getPrivateSessionValue, invalidatePrivateSessionCache } from '../lib/privateSessionCache'
 import { syncLocalFamilyArchive, syncLocalVideos } from '../lib/localArchiveSync'
 import { isAllowedEditedVideoPreview, validateExternalVideoUrl } from '../lib/externalVideoLink'
 import { MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
@@ -43,14 +44,16 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
   const load = useCallback(async () => {
     if (!client || !familyId) { setLoading(false); setError('An active family membership is required.'); return }
     setLoading(true); setError('')
-    const [mediaResult, peopleResult, eventResult, locationResult, albumResult, reviewResult] = await Promise.all([
+    const sessionScope = `${user?.id ?? 'signed-out'}:${actualRole}:${effectiveRole}`
+    const snapshotKey = `family-archive:${familyId}:media-snapshot:${sessionScope}`
+    const [mediaResult, peopleResult, eventResult, locationResult, albumResult, reviewResult] = await getPrivateSessionValue(snapshotKey, 300_000, () => Promise.all([
       client.from('family_media_references').select('id,media_kind,title,description,historical_story,object_path,bucket_id,thumbnail_object_path,external_video_url,sensitivity,original_filename,captured_date,captured_date_text,captured_date_precision,location_id,album_id,family_media_people(family_member_id),family_media_events(event_id),family_media_unidentified_people(id)').eq('family_id', familyId).order('created_at', { ascending: false }),
       client.from('family_members').select('id,given_names,surname,birth_date,maiden_or_previous_names,alternate_names,moderation_status').eq('family_id', familyId).order('surname').order('given_names'),
       client.from('family_events').select('id,title,event_type,event_date,event_date_text,place_text,sensitivity,moderation_status').eq('family_id', familyId).order('event_date', { ascending: false, nullsFirst: false }),
       client.from('family_locations').select('id,label,place_text,address_display_mode,display_address,moderation_status').eq('family_id', familyId).order('label'),
       client.from('family_media_albums').select('id,title,description').eq('family_id', familyId).order('title'),
       isAdmin ? client.from('family_media_tag_reviews').select('id,tag_text,tag_kind,candidate_family_member_ids,review_status,media_id,matched_family_member_id').eq('family_id', familyId).in('review_status', ['needs_review','resolved','ignored']).order('created_at', { ascending: false }) : Promise.resolve({ data: [], error: null }),
-    ])
+    ]))
     if (mediaResult.error || peopleResult.error || eventResult.error || locationResult.error || albumResult.error || reviewResult.error) {
       setError('The private local media records are unavailable. Check the local Supabase stack and family permissions.'); setLoading(false); return
     }
@@ -72,10 +75,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
     }) : row)
     const nameById = new Map(people.map((person) => [person.id, displayName(person)]))
     try {
-      const thumbnailUrls: Record<string, string> = {}
-      for (let start = 0; start < mediaRows.length; start += 100) {
-        Object.assign(thumbnailUrls, await createFamilyMediaThumbnailUrls(client, familyId, mediaRows.slice(start, start + 100).map((row) => row.id)))
-      }
+      const thumbnailUrls = await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, mediaRows.map((row) => row.id), sessionScope)
       const items = mediaRows.map((row) => {
         const thumbnailUrl = thumbnailUrls[row.id] ?? ''
         const year = row.captured_date ? Number(row.captured_date.slice(0, 4)) : undefined
@@ -103,23 +103,25 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         onSync: async () => {
           if (!client) throw new Error('The local archive session is unavailable.')
           const result = await syncLocalFamilyArchive(client)
+          invalidatePrivateSessionCache()
           await load()
           return result
         },
         onSyncVideos: async () => {
           if (!client) throw new Error('The local archive session is unavailable.')
           const result = await syncLocalVideos(client)
+          invalidatePrivateSessionCache()
           await load()
           return result
         },
         onPersonClick: (id) => onPersonClickRef.current(id),
         onRefreshPreview: async (mediaId) => {
-          const previews = await createFamilyMediaThumbnailUrls(client, familyId, [mediaId])
+          const previews = await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, [mediaId], sessionScope)
           const url = previews[mediaId]
           if (!url) throw new Error('Media preview could not be renewed.')
           return url
         },
-        onRefreshOriginal: (mediaId) => createFamilyMediaSignedUrl(client, familyId, mediaId),
+        onRefreshOriginal: (mediaId) => createCachedFamilyMediaSignedUrl(client, familyId, mediaId, sessionScope),
         onCreateExternalVideo: async (input) => {
           const externalUrl = validateExternalVideoUrl(input.externalVideoUrl)
           if (!externalUrl) throw new Error('Use an HTTPS Google Drive or Dropbox sharing URL.')
@@ -242,9 +244,14 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
       setError('A private media URL could not be issued. Confirm your active local membership and try again.')
     }
     setLoading(false)
-  }, [client, familyId, isAdmin, previewingMember, user?.id])
+  }, [client, familyId, isAdmin, previewingMember, user?.id, actualRole, effectiveRole])
 
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const refresh = () => { void load() }
+    window.addEventListener('private-archive-updated', refresh)
+    return () => window.removeEventListener('private-archive-updated', refresh)
+  }, [load])
   if (loading && !data) return <main className="media-library-page"><section className="media-library-wrap"><p className="media-loading-label" aria-live="polite">Opening private archive media…</p></section></main>
   if (error && !data) return <main className="media-library-page"><section className="media-library-wrap"><div className="media-error-state" role="alert"><p className="eyebrow">Local archive unavailable</p><h1>We couldn't open these memories.</h1><p>{error}</p><button className="media-primary" onClick={() => void load()}>Try again</button></div></section></main>
   return data ? <MediaLibrary key="connected-archive" initialType={initialType} initialMediaId={initialMediaId} initialPhotoQueueIds={initialPhotoQueueIds} onInitialMediaOpened={onInitialMediaOpened} items={data.items} canDownload={canDownload} archive={data} onRetry={() => void load()} /> : null

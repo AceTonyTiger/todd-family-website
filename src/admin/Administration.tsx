@@ -4,6 +4,7 @@ import { features } from '../data/features'
 import { SITE_BRAND_NAME, SITE_BRAND_SUBTITLE } from '../data/branding'
 import { FamilyArchive } from '../pages/FamilyArchive'
 import { FamilyRecordReview } from './FamilyRecordReview'
+import { FamilyMemberManagement } from './FamilyMemberManagement'
 import { FamilyHistory } from '../pages/FamilyHistory'
 import { FamilyLocations } from './FamilyLocations'
 import { LivingStatusReview } from './LivingStatusReview'
@@ -13,7 +14,6 @@ import { formatArchiveSyncSummary, localArchiveSyncEnabled, syncLocalFamilyArchi
 
 type Panel = 'overview' | 'members' | 'locations' | 'review' | 'living-status' | 'contributions' | 'users' | 'features' | 'appearance' | 'activity' | 'storage' | 'imports' | 'history' | 'backups'
 type Appearance = { site_title: string; site_subtitle: string; hero_image_path: string; appearance: { welcome_enabled?: boolean; welcome_media_ids?: string[]; welcome_music_enabled?: boolean; welcome_music_media_id?: string; welcome_music_volume?: number } }
-type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; sensitivity: string; moderation_status: string }
 type AccessRow = { id: string; user_id: string; role: string; status: string; created_at: string; email?: string; display_name?: string }
 type WelcomePhoto = { id: string; title: string; url: string }
 const panels: { id: Panel; label: string; icon: string; state: 'working' | 'placeholder' }[] = [
@@ -47,13 +47,11 @@ export function Administration({
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [members, setMembers] = useState<MemberRow[]>([])
   const [users, setUsers] = useState<AccessRow[]>([])
   const [invites, setInvites] = useState<Array<{ id: string; email: string; role: string; status: string; expires_at: string }>>([])
   const [activity, setActivity] = useState<Array<{ id: string; action: string; entity_type: string; created_at: string; actor_user_id: string | null }>>([])
   const [imports, setImports] = useState<Array<{ id: string; format: string; source_filename: string; status: string; created_at: string; summary: Record<string, unknown> | null }>>([])
   const [mediaBytes, setMediaBytes] = useState<number | null>(null)
-  const [memberForm, setMemberForm] = useState({ given_names: '', surname: '', birth_date: '' })
   const [inviteForm, setInviteForm] = useState({ email: '', role: 'family_member' })
   const [appearanceForm, setAppearanceForm] = useState(appearance)
   const [welcomeMusicPreviewUrl, setWelcomeMusicPreviewUrl] = useState('')
@@ -76,10 +74,6 @@ export function Administration({
   const loadPanel = async () => {
     if (!client || !familyId) return
     setError(''); setSuccess('')
-    if (panel === 'members') {
-      const { data, error: e } = await client.from('family_members').select('id,given_names,surname,birth_date,sensitivity,moderation_status').eq('family_id', familyId).order('surname')
-      if (e) setError('Family records could not be loaded.'); else setMembers((data ?? []) as MemberRow[])
-    }
     if (panel === 'users') {
       const [{ data: memberRows, error: mError }, { data: inviteRows, error: iError }] = await Promise.all([
         client.from('family_memberships').select('id,user_id,role,status,created_at').eq('family_id', familyId).order('created_at'),
@@ -158,19 +152,6 @@ export function Administration({
       if (a.error || b.error || c.error || d.error) setError('Some overview totals are unavailable.')
     })
   }, [client, familyId, panel])
-
-  async function addMember(event: FormEvent) {
-    event.preventDefault(); if (!client || !familyId || !user) return
-    setBusy(true); setError(''); setSuccess('')
-    const { error: e } = await client.from('family_members').insert({
-      family_id: familyId, given_names: memberForm.given_names.trim(), surname: memberForm.surname.trim(),
-      birth_date: memberForm.birth_date || null, birth_date_precision: memberForm.birth_date ? 'exact' : 'unknown',
-      moderation_status: 'approved', sensitivity: 'sensitive', living_status: 'unknown', created_by: user.id,
-    })
-    setBusy(false)
-    if (e) setError('The family member could not be saved.')
-    else { setMemberForm({ given_names: '', surname: '', birth_date: '' }); setSuccess('Family member record added.'); await loadPanel() }
-  }
 
   async function inviteUser(event: FormEvent) {
     event.preventDefault(); if (!client || !familyId) return
@@ -352,7 +333,7 @@ export function Administration({
 
         {panel === 'locations' && <FamilyLocations />}
 
-        {panel === 'members' && <div className="admin-stack"><form className="admin-form" onSubmit={addMember}><h3>Add a family archive person</h3><p className="admin-hint">This creates a family history record; it does not create a website login.</p><div className="admin-form-row"><label>Given name(s)<input required value={memberForm.given_names} onChange={(e) => setMemberForm({ ...memberForm, given_names: e.target.value })} /></label><label>Surname<input required value={memberForm.surname} onChange={(e) => setMemberForm({ ...memberForm, surname: e.target.value })} /></label><label>Birth date (optional)<input type="date" value={memberForm.birth_date} onChange={(e) => setMemberForm({ ...memberForm, birth_date: e.target.value })} /></label></div><button className="admin-primary" disabled={busy}>{busy ? 'Saving…' : 'Add record'}</button></form><div className="admin-list">{members.length ? members.map((person) => <article key={person.id}><span className="record-monogram">{person.given_names.slice(0, 1)}{person.surname.slice(0, 1)}</span><div><strong>{person.given_names} {person.surname}</strong><small>{person.birth_date ?? 'Date not recorded'} · {person.moderation_status} · {person.sensitivity}</small></div></article>) : <p className="admin-empty">No family member records are stored yet.</p>}</div></div>}
+        {panel === 'members' && <FamilyMemberManagement onViewProfile={onReviewPerson} />}
 
         {panel === 'review' && <FamilyRecordReview onReviewPerson={onReviewPerson} />}
 

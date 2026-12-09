@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 import { useAuth } from '../auth/AuthProvider'
 import { useViewAs } from '../auth/ViewAsContext'
 import { parseGedcom, type GedcomPreview } from '../lib/gedcom'
-import { createFamilyMediaThumbnailUrlMaps } from '../lib/privateMedia'
+import { createCachedFamilyMediaThumbnailUrlMaps } from '../lib/privateMedia'
+import { getPrivateSessionValue, invalidatePrivateSessionCache } from '../lib/privateSessionCache'
 import { compareReviewEventsChronologically } from '../lib/familyRecordReview'
 import { backupLocalFamilyTreeDatabase, localArchiveSyncEnabled, readLocalFamilyTree, scanLocalFamilyTrees, syncLocalFamilyTrees, type LocalFamilyTreeFile, type LocalFamilyTreeSyncSummary } from '../lib/localArchiveSync'
 import { emptyResidenceDraft, ResidenceLocationPicker, ResidenceMapPreview, type ResidenceDraft } from '../components/ResidenceLocationPicker'
@@ -105,6 +106,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
   const [directoryEvents, setDirectoryEvents] = useState<Event[]>([])
   const [directoryPhotoIds, setDirectoryPhotoIds] = useState<Set<string>>(new Set())
   const [profilePhotos, setProfilePhotos] = useState<Record<string, string>>({})
+  const profilePhotoMediaIds = useRef<Record<string, string>>({})
   const [query, setQuery] = useState(() => {
     if (view !== 'directory') return ''
     try { return window.sessionStorage.getItem('todd-family-statistics-filter') ?? '' } catch { return '' }
@@ -161,7 +163,10 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       setLoading(false)
       return
     }
-    const [{ data: memberRows, error: memberError }, { data: relationRows, error: relationError }, profileResult, linkedPhotoResult, residenceResult, privateResidenceResult, { data: sourceLayout }] = await Promise.all([
+    const dataStartedAt = import.meta.env.DEV ? performance.now() : 0
+    const sessionScope = `${user?.id ?? 'signed-out'}:${actualRole}:${effectiveRole}`
+    const queryKey = `family-archive:${familyId}:snapshot:${sessionScope}`
+    const [{ data: memberRows, error: memberError }, { data: relationRows, error: relationError }, profileResult, linkedPhotoResult, residenceResult, privateResidenceResult, { data: sourceLayout }] = await getPrivateSessionValue(queryKey, 300_000, () => Promise.all([
       client.from('family_members').select('id,given_names,surname,maiden_or_previous_names,alternate_names,birth_date,birth_date_end,birth_date_text,birth_date_precision,death_date,death_date_end,death_date_text,death_date_precision,living_status,biography,sensitivity,moderation_status,residence_location_id').eq('family_id', familyId).order('surname').order('given_names'),
       client.from('family_relationships').select('id,person_1_id,person_2_id,relationship_type,confidence,start_date,end_date,start_date_text,end_date_text,created_at,moderation_status').eq('family_id', familyId),
       client.from('family_member_profile_media').select('family_member_id,media_id').eq('family_id', familyId),
@@ -169,7 +174,8 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       client.from('family_locations').select('id,label,place_text,region,country,latitude,longitude,sensitivity,moderation_status,location_kind,address_display_mode,display_address').eq('family_id', familyId).eq('location_kind', 'residence').order('label'),
       isAdmin ? client.from('family_location_private_details').select('location_id,formatted_address,address_line1,address_line2,street,house_number,postcode,exact_latitude,exact_longitude').eq('family_id', familyId) : Promise.resolve({ data: [], error: null }),
       client.rpc('get_family_tree_source_layout', { p_family_id: familyId }),
-    ])
+    ]))
+    if (import.meta.env.DEV) performance.measure('family-tree-data', { start: dataStartedAt, end: performance.now() })
     if (memberError || relationError || profileResult.error || linkedPhotoResult.error || residenceResult.error || privateResidenceResult.error) setError('Family records are unavailable for this account. Access is controlled by the archive privacy policies.')
     else {
       const previewingMember = actualRole === 'administrator' && effectiveRole !== 'administrator'
@@ -185,7 +191,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       ))
       const loadedPeople = approvedMemberRows as Person[]
       if (view === 'directory') {
-        const { data: eventRows, error: directoryEventError } = await client.from('family_events').select('id,event_type,event_date,event_date_end,event_date_text,event_date_precision,place_text,description,moderation_status,sensitivity,family_event_people(family_member_id,role)').eq('family_id', familyId)
+        const { data: eventRows, error: directoryEventError } = await getPrivateSessionValue(`family-archive:${familyId}:directory-events:${sessionScope}`, 300_000, async () => await client.from('family_events').select('id,event_type,event_date,event_date_end,event_date_text,event_date_precision,place_text,description,moderation_status,sensitivity,family_event_people(family_member_id,role)').eq('family_id', familyId))
         if (directoryEventError) setError('Family member filters could not load linked life events. Clear the filter or try again.')
         else {
           const safeDirectoryEvents = ((eventRows ?? []) as unknown as Event[]).filter((item) => !previewingMember || (item.moderation_status === 'approved' && item.sensitivity === 'general'))
@@ -222,7 +228,8 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
         const fallbackByPerson = new Map<string, string>()
         for (const row of linkedPhotoResult.data ?? []) { const mediaReference = row.family_media_references as unknown as { media_kind: string } | null; if (mediaReference?.media_kind === 'photo' && !fallbackByPerson.has(row.family_member_id)) fallbackByPerson.set(row.family_member_id, row.media_id) }
         const mediaByPerson = new Map(loadedPeople.flatMap((person) => { const id = primaryByPerson.get(person.id) ?? fallbackByPerson.get(person.id); return id ? [[person.id, id] as const] : [] }))
-        const thumbnailUrls = mediaByPerson.size ? await createFamilyMediaThumbnailUrlMaps(client, familyId, [...mediaByPerson.values()]) : {}
+        profilePhotoMediaIds.current = Object.fromEntries(mediaByPerson)
+        const thumbnailUrls = mediaByPerson.size ? await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, [...new Set(mediaByPerson.values())], sessionScope) : {}
         setProfilePhotos(Object.fromEntries([...mediaByPerson.entries()].flatMap(([personId, mediaId]) => {
           const url = thumbnailUrls[mediaId]
           return url ? [[personId, url]] : []
@@ -234,22 +241,19 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     }
     setLoading(false)
   }
-  useEffect(() => { void load() }, [client, familyId, view])
+  useEffect(() => { void load() }, [client, familyId, view, user?.id, actualRole, effectiveRole])
+  useEffect(() => {
+    const refresh = () => { void load() }
+    window.addEventListener('private-archive-updated', refresh)
+    return () => window.removeEventListener('private-archive-updated', refresh)
+  }, [client, familyId, view, user?.id, actualRole, effectiveRole])
   useEffect(() => {
     if (!client || !familyId || view === 'import') return
     let active = true
     const refresh = async () => {
-      const [primaryResult, linkedResult] = await Promise.all([
-        client.from('family_member_profile_media').select('family_member_id,media_id').eq('family_id', familyId),
-        client.from('family_media_people').select('family_member_id,media_id,family_media_references!inner(media_kind)').eq('family_id', familyId),
-      ])
-      if (!active || primaryResult.error || linkedResult.error) return
-      const primaryByPerson = new Map((primaryResult.data ?? []).map((row) => [row.family_member_id, row.media_id]))
-      const fallbackByPerson = new Map<string, string>()
-      for (const row of linkedResult.data ?? []) { const mediaReference = row.family_media_references as unknown as { media_kind: string } | null; if (mediaReference?.media_kind === 'photo' && !fallbackByPerson.has(row.family_member_id)) fallbackByPerson.set(row.family_member_id, row.media_id) }
-      const mediaByPerson = new Map(people.flatMap((person) => { const id = primaryByPerson.get(person.id) ?? fallbackByPerson.get(person.id); return id ? [[person.id, id] as const] : [] }))
+      const mediaByPerson = new Map(Object.entries(profilePhotoMediaIds.current))
       try {
-        const thumbnailUrls = mediaByPerson.size ? await createFamilyMediaThumbnailUrlMaps(client, familyId, [...mediaByPerson.values()]) : {}
+        const thumbnailUrls = mediaByPerson.size ? await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, [...new Set(mediaByPerson.values())], `${user?.id ?? 'signed-out'}:${actualRole}:${effectiveRole}`) : {}
         if (active) setProfilePhotos(Object.fromEntries([...mediaByPerson.entries()].flatMap(([personId, mediaId]) => {
           const url = thumbnailUrls[mediaId]
           return url ? [[personId, url]] : []
@@ -258,7 +262,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     }
     const timer = window.setInterval(() => { void refresh() }, 45_000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [client, familyId, people, view])
+  }, [client, familyId, people, view, user?.id, actualRole, effectiveRole])
   useEffect(() => {
     if (!client || !familyId || !selectedId) { setEvents([]); return }
     let active = true
@@ -311,22 +315,43 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
   const treePeople = useMemo(() => [...new Map(people.map((person) => [person.id, person])).values()], [people])
   const treePersonIds = useMemo(() => new Set(treePeople.map((person) => person.id)), [treePeople])
   const treeRelations = useMemo(() => relations.filter((relation) => treePersonIds.has(relation.person_2_id) && (!relation.person_1_id || treePersonIds.has(relation.person_1_id))), [relations, treePersonIds])
-  const treeParentsOf = (personId: string) => treeRelations.filter((relation) => ['parent','step_parent','adoptive_parent','guardian'].includes(relation.relationship_type) && relation.person_2_id === personId && relation.person_1_id).map((relation) => relation.person_1_id!)
-  const treeChildrenOf = (personId: string) => treeRelations.filter((relation) => ['parent','step_parent','adoptive_parent','guardian'].includes(relation.relationship_type) && relation.person_1_id === personId).map((relation) => relation.person_2_id)
-  const treeSiblingsOf = (personId: string) => {
-    const recordedParents = treeRelations.filter((relation) => relation.relationship_type === 'parent' && relation.person_2_id === personId && relation.person_1_id).map((relation) => relation.person_1_id!)
-    const sharedParentChildren = treeRelations.filter((relation) => relation.relationship_type === 'parent' && relation.person_1_id && recordedParents.includes(relation.person_1_id)).map((relation) => relation.person_2_id)
-    const explicitlyLinked = treeRelations.filter((relation) => relation.relationship_type === 'sibling' && (relation.person_1_id === personId || relation.person_2_id === personId)).map((relation) => relation.person_1_id === personId ? relation.person_2_id : relation.person_1_id!)
-    return new Set([...sharedParentChildren, ...explicitlyLinked].filter((id) => id !== personId))
-  }
+  const treeRelationIndex = useMemo(() => {
+    const parents = new Map<string, string[]>(), biologicalParents = new Map<string, string[]>(), children = new Map<string, string[]>(), parentChildren = new Map<string, string[]>(), siblings = new Map<string, string[]>(), partners = new Map<string, string[]>()
+    for (const relation of treeRelations) {
+      if (['parent','step_parent','adoptive_parent','guardian'].includes(relation.relationship_type) && relation.person_1_id) {
+        parents.set(relation.person_2_id, [...(parents.get(relation.person_2_id) ?? []), relation.person_1_id])
+        children.set(relation.person_1_id, [...(children.get(relation.person_1_id) ?? []), relation.person_2_id])
+      }
+      if (relation.relationship_type === 'parent' && relation.person_1_id) {
+        biologicalParents.set(relation.person_2_id, [...(biologicalParents.get(relation.person_2_id) ?? []), relation.person_1_id])
+        parentChildren.set(relation.person_1_id, [...(parentChildren.get(relation.person_1_id) ?? []), relation.person_2_id])
+      }
+      if (relation.relationship_type === 'sibling' && relation.person_1_id) {
+        siblings.set(relation.person_1_id, [...(siblings.get(relation.person_1_id) ?? []), relation.person_2_id])
+        siblings.set(relation.person_2_id, [...(siblings.get(relation.person_2_id) ?? []), relation.person_1_id])
+      }
+      if (['spouse','partner'].includes(relation.relationship_type) && relation.person_1_id) {
+        partners.set(relation.person_1_id, [...(partners.get(relation.person_1_id) ?? []), relation.person_2_id])
+        partners.set(relation.person_2_id, [...(partners.get(relation.person_2_id) ?? []), relation.person_1_id])
+      }
+    }
+    return { parents, biologicalParents, children, parentChildren, siblings, partners }
+  }, [treeRelations])
+  const treeParentsOf = (personId: string) => treeRelationIndex.parents.get(personId) ?? []
+  const treeChildrenOf = (personId: string) => treeRelationIndex.children.get(personId) ?? []
+  const treeSiblingsOf = (personId: string) => new Set([
+    ...treeRelationIndex.parents.get(personId)?.flatMap((parentId) => treeRelationIndex.parentChildren.get(parentId) ?? []) ?? [],
+    ...(treeRelationIndex.siblings.get(personId) ?? []),
+  ].filter((id) => id !== personId))
   const treeSelected = treePeople.find((person) => person.id === selectedId) ?? treePeople[0]
+  const treePeopleById = useMemo(() => new Map(treePeople.map((person) => [person.id, person])), [treePeople])
   const treePersonContext = useMemo(() => Object.fromEntries(treePeople.map((person) => {
-    const parents = treeRelations.filter((relation) => relation.relationship_type === 'parent' && relation.person_2_id === person.id && relation.person_1_id).map((relation) => treePeople.find((candidate) => candidate.id === relation.person_1_id)).filter((candidate): candidate is Person => Boolean(candidate))
-    const partners = treeRelations.filter((relation) => ['spouse', 'partner'].includes(relation.relationship_type) && (relation.person_1_id === person.id || relation.person_2_id === person.id)).map((relation) => treePeople.find((candidate) => candidate.id === (relation.person_1_id === person.id ? relation.person_2_id : relation.person_1_id))).filter((candidate): candidate is Person => Boolean(candidate))
+    const parents = treeRelationIndex.biologicalParents.get(person.id)?.map((id) => treePeopleById.get(id)).filter((candidate): candidate is Person => Boolean(candidate)) ?? []
+    const partners = treeRelationIndex.partners.get(person.id)?.map((id) => treePeopleById.get(id)).filter((candidate): candidate is Person => Boolean(candidate)) ?? []
     if (parents.length) return [person.id, `Child of ${parents.map(displayName).join(' & ')}`]
     if (partners.length) return [person.id, `Partner of ${partners.map(displayName).join(' & ')}`]
     return [person.id, '']
-  })), [treePeople, treeRelations])
+  })), [treePeople, treePeopleById, treeRelationIndex])
   const displayedTreeDepth = treeDepth
   useEffect(() => {
     if (view === 'tree' && treePeople.length && !treePersonIds.has(selectedId)) setSelectedId(treePeople[0].id)
@@ -339,14 +364,14 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     const payload = { given_names: form.given_names.trim(), surname: form.surname.trim(), maiden_or_previous_names: splitNames(form.maiden_or_previous_names), alternate_names: splitNames(form.alternate_names), birth_date: form.birth_date || null, birth_date_end: form.birth_date_end || null, birth_date_text: form.birth_date_text.trim() || null, birth_date_precision: form.birth_date_precision, death_date: form.death_date || null, death_date_end: form.death_date_end || null, death_date_text: form.death_date_text.trim() || null, death_date_precision: form.death_date_precision, living_status: form.living_status, biography: form.biography.trim(), residence_location_id: form.residence_location_id || null }
     const result = editingId ? await client.from('family_members').update(payload).eq('family_id', familyId).eq('id', editingId) : await client.from('family_members').insert({ ...payload, family_id: familyId, sensitivity: 'sensitive', moderation_status: 'approved', created_by: user.id })
     if (result.error) { setError('The record was not saved. The database policy may have rejected this change.'); return }
-    setStatus(editingId ? 'Profile updated.' : 'Profile added with restrictive privacy settings.'); setForm(emptyForm); setEditingId(''); setShowPersonEditor(false); await load()
+    invalidatePrivateSessionCache(); setStatus(editingId ? 'Profile updated.' : 'Profile added with restrictive privacy settings.'); setForm(emptyForm); setEditingId(''); setShowPersonEditor(false); await load()
   }
   async function saveRelationship(e: FormEvent) {
     e.preventDefault(); if (!client || !familyId || !user || !isAdmin) return
     const unknownParent = relationshipForm.type === 'unknown-parent'
     const { error: relationError } = await client.from('family_relationships').insert({ family_id: familyId, person_1_id: unknownParent ? null : relationshipForm.person1 || null, person_2_id: relationshipForm.person2, relationship_type: unknownParent ? 'parent' : relationshipForm.type, confidence: unknownParent ? 'unknown' : 'known', sensitivity: 'sensitive', moderation_status: 'approved', created_by: user.id })
     if (relationError) { setError('Relationship was not saved. Check that two different profiles are selected.'); return }
-    setStatus('Relationship added with sensitive privacy settings.'); setRelationshipForm({ type: 'parent', person1: '', person2: '' }); setShowRelationshipEditor(false); await load()
+    invalidatePrivateSessionCache(); setStatus('Relationship added with sensitive privacy settings.'); setRelationshipForm({ type: 'parent', person1: '', person2: '' }); setShowRelationshipEditor(false); await load()
   }
   async function saveEvent(e: FormEvent) {
     e.preventDefault(); if (!client || !familyId || !user || !isAdmin) return
@@ -354,7 +379,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     if (eventError || !data) { setError('Life event could not be saved.'); return }
     const { error: linkError } = await client.from('family_event_people').insert({ family_id: familyId, event_id: data.id, family_member_id: eventForm.person, role: 'principal' })
     if (linkError) { setError('The event was saved, but its profile link failed. Ask an administrator to review the event before retrying.'); return }
-    setStatus('Life event added.'); setEventForm({ person: '', type: 'birth', title: '', date: '', dateText: '', place: '', description: '' }); setShowEventEditor(false); await load()
+    invalidatePrivateSessionCache(); setStatus('Life event added.'); setEventForm({ person: '', type: 'birth', title: '', date: '', dateText: '', place: '', description: '' }); setShowEventEditor(false); await load()
   }
   function beginEdit(person: Person) {
     setEditingId(person.id); setShowPersonEditor(true); setForm({ given_names: person.given_names, surname: person.surname, maiden_or_previous_names: person.maiden_or_previous_names.join(', '), alternate_names: person.alternate_names.join(', '), birth_date: person.birth_date ?? '', birth_date_end: person.birth_date_end ?? '', birth_date_text: person.birth_date_text ?? '', birth_date_precision: person.birth_date_precision, death_date: person.death_date ?? '', death_date_end: person.death_date_end ?? '', death_date_text: person.death_date_text ?? '', death_date_precision: person.death_date_precision, living_status: person.living_status, biography: person.biography, residence_location_id: person.residence_location_id ?? '' })
@@ -388,6 +413,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
       setTreeSyncSummary(result)
       const files = await scanLocalFamilyTrees(client)
       setTreeFiles(files)
+      invalidatePrivateSessionCache()
       await load()
       setStatus(result.changed_files ? `Sync complete: ${result.new_individuals} new individuals, ${result.updated_individuals} updated individuals, ${result.updated_relationships} relationship changes, and ${result.new_events ?? 0} new life events.${result.issues ? ` ${result.issues} items need attention in Family Record Review.` : ''}` : (result.message ?? 'No new or modified GEDCOM files were found.'))
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Local Ancestry synchronization stopped safely.') }
@@ -426,7 +452,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     const { data, error: invokeError } = await client.functions.invoke('import-family-gedcom', { body: { action: 'commit', family_id: familyId, import_id: stagedImport.id, duplicate_resolutions: duplicateResolutions } })
     setImportBusy(false)
     if (invokeError || data?.error) { setError(data?.error ?? 'Import commit failed. No genuine family data has been imported.'); return }
-    setStatus(`Local GEDCOM sync committed. Added ${data.result?.created_members ?? 0} people; updated ${data.updated_profiles ?? 0} profiles from unchanged source-controlled fields; left ${data.conflicting_fields_left_unchanged ?? 0} manual edits untouched; added ${data.added_events_for_existing_profiles ?? 0} events to matched profiles; consolidated ${data.consolidated_duplicate_events ?? 0} exact duplicate events; flagged ${data.conflicting_event_dates ?? 0} event date conflicts for Family Record Review.${data.completion_warnings?.length ? ` ${data.completion_warnings.length} additional item(s) need review.` : ''}`); setStagedImport(null); setPreview(null); setFilename(''); setGedcomText(''); await load()
+    invalidatePrivateSessionCache(); setStatus(`Local GEDCOM sync committed. Added ${data.result?.created_members ?? 0} people; updated ${data.updated_profiles ?? 0} profiles from unchanged source-controlled fields; left ${data.conflicting_fields_left_unchanged ?? 0} manual edits untouched; added ${data.added_events_for_existing_profiles ?? 0} events to matched profiles; consolidated ${data.consolidated_duplicate_events ?? 0} exact duplicate events; flagged ${data.conflicting_event_dates ?? 0} event date conflicts for Family Record Review.${data.completion_warnings?.length ? ` ${data.completion_warnings.length} additional item(s) need review.` : ''}`); setStagedImport(null); setPreview(null); setFilename(''); setGedcomText(''); await load()
   }
   async function rollbackImport(importId: string) {
     if (!client || !familyId || !window.confirm('Roll back only the records created by this GEDCOM import?')) return
@@ -434,12 +460,13 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
     const { data, error: invokeError } = await client.functions.invoke('import-family-gedcom', { body: { action: 'rollback', family_id: familyId, import_id: importId } })
     setImportBusy(false)
     if (invokeError || data?.error) { setError(data?.error ?? 'Rollback was blocked. Review any family links added after this import.'); return }
+    invalidatePrivateSessionCache()
     setStatus('Importer-created records were rolled back; import history was retained.'); await load()
   }
 
   return <section className="archive-page">
     {view !== 'profile' && <div className="archive-heading"><div><p className="eyebrow">Family archive · Scottish branches</p><h1>{view === 'tree' ? 'Family tree' : view === 'directory' ? 'Family members' : 'GEDCOM import preview'}</h1><p>{view === 'tree' ? 'Follow parent, child and partner connections through the generations.' : view === 'directory' ? 'Search the family archive and open individual profiles.' : 'Review a local file before any records are written.'}</p></div><div className="archive-heading-actions">{(view === 'tree' || view === 'directory') && effectiveRole !== 'read_only' && <button type="button" className="archive-quiet-action" onClick={() => onNavigate('family-member-requests')}>Add a Missing Relative</button>}{view !== 'import' && isAdmin && <button className="archive-quiet-action" onClick={() => onNavigate('administration')}>Administration ↗</button>}</div></div>}
-    {view === 'profile' && <><div className="archive-profile-toolbar"><button type="button" className="archive-quiet-action" onClick={() => window.history.state?.previousRoute ? window.history.back() : onNavigate('family-members')}>← Back</button><button type="button" className="archive-quiet-action" onClick={() => onNavigate('family-tree')}>View in family tree ↗</button></div>{loading ? <p className="archive-empty">Loading family profile…</p> : selected ? <Profile person={selected} all={people} residences={residences} parents={parentsOf(selected.id)} children={childrenOf(selected.id)} siblings={[...siblingsOf(selected.id)]} relationships={relations} spouses={spousesOf(selected.id)} spouseStatuses={Object.fromEntries(spousesOf(selected.id).map((id) => [id, maritalStatusForPair(selected.id, id, sourceFamilyGroups, treeRelations)]))} events={events} client={client} familyId={familyId} isAdmin={isAdmin} onSelect={openPersonProfile} onOpenMedia={onOpenMedia} onProfileUpdated={() => void load()} onProfilePhotoChange={(url) => setProfilePhotos((current) => ({ ...current, [selected.id]: url ?? '' }))} /> : <div className="archive-empty"><h2>Profile unavailable</h2><p>This family record is not visible in the current archive session.</p></div>}</>}
+    {view === 'profile' && <><div className="archive-profile-toolbar"><button type="button" className="archive-quiet-action" onClick={() => window.history.state?.previousRoute ? window.history.back() : onNavigate('family-members')}>← Back</button><button type="button" className="archive-quiet-action" onClick={() => onNavigate('family-tree')}>View in family tree ↗</button></div>{loading ? <p className="archive-empty">Loading family profile…</p> : selected ? <Profile person={selected} all={people} residences={residences} parents={parentsOf(selected.id)} children={childrenOf(selected.id)} siblings={[...siblingsOf(selected.id)]} relationships={relations} spouses={spousesOf(selected.id)} spouseStatuses={Object.fromEntries(spousesOf(selected.id).map((id) => [id, maritalStatusForPair(selected.id, id, sourceFamilyGroups, treeRelations)]))} events={events} client={client} familyId={familyId} mediaSessionScope={`${user?.id ?? 'signed-out'}:${actualRole}:${effectiveRole}`} isAdmin={isAdmin} onSelect={openPersonProfile} onOpenMedia={onOpenMedia} onProfileUpdated={() => { invalidatePrivateSessionCache(); void load() }} onProfilePhotoChange={(url) => setProfilePhotos((current) => ({ ...current, [selected.id]: url ?? '' }))} onNavigate={onNavigate} /> : <div className="archive-empty"><h2>Profile unavailable</h2><p>This family record is not visible in the current archive session.</p></div>}</>}
     {error && <p className="archive-alert" role="alert">{error}</p>}{status && <p className="archive-status" role="status">{status}</p>}
     {view === 'tree' && <>
       <div className="tree-toolbar"><p>Unified family tree · select a person to refocus the tree or use View Profile for their full profile.</p><PersonAutocomplete people={treePeople} selectedId={treeSelected?.id ?? ''} photoByPerson={profilePhotos} contextByPerson={treePersonContext} onSelect={setSelectedId} /><label>View<select aria-label="Family tree view" value={treeMode} onChange={(e) => setTreeMode(e.target.value as typeof treeMode)}><option value="extended">Full family tree</option><option value="ancestors">Ancestors</option><option value="descendants">Descendants</option><option value="immediate">Immediate family</option></select></label><label>Generations<select aria-label="Generations each way" value={treeDepth} onChange={(e) => setTreeDepth(Number(e.target.value))}>{[1,2,3,4,5,6,7,8,9,10].map((count) => <option key={count} value={count}>{count}</option>)}</select></label><button onClick={() => onNavigate('family-members')}>Family directory ↗</button></div>
@@ -468,9 +495,10 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
   </section>
 }
 
-function Profile({ person, all, residences, parents, children, siblings, relationships, spouses, spouseStatuses, events, client, familyId, isAdmin, onSelect, onOpenMedia, onProfileUpdated, onProfilePhotoChange }: { person: Person; all: Person[]; residences: Residence[]; parents: string[]; children: string[]; siblings: string[]; relationships: Relation[]; spouses: string[]; spouseStatuses: Record<string, MaritalStatus>; events: Event[]; client: ReturnType<typeof useAuth>['client']; familyId?: string; isAdmin: boolean; onSelect: (id: string) => void; onOpenMedia: (id: string, associatedPhotoIds?: string[]) => void; onProfileUpdated: () => void; onProfilePhotoChange: (url: string | null) => void }) {
+function Profile({ person, all, residences, parents, children, siblings, relationships, spouses, spouseStatuses, events, client, familyId, mediaSessionScope, isAdmin, onSelect, onOpenMedia, onProfileUpdated, onProfilePhotoChange, onNavigate }: { person: Person; all: Person[]; residences: Residence[]; parents: string[]; children: string[]; siblings: string[]; relationships: Relation[]; spouses: string[]; spouseStatuses: Record<string, MaritalStatus>; events: Event[]; client: ReturnType<typeof useAuth>['client']; familyId?: string; mediaSessionScope: string; isAdmin: boolean; onSelect: (id: string) => void; onOpenMedia: (id: string, associatedPhotoIds?: string[]) => void; onProfileUpdated: () => void; onProfilePhotoChange: (url: string | null) => void; onNavigate: (page: string) => void }) {
   const { user: currentUser } = useAuth()
   const [linkedMedia, setLinkedMedia] = useState<Array<{ id: string; title: string; story: string; kind: string; url?: string; profile: boolean }>>([])
+  const [linkedStories, setLinkedStories] = useState<Array<{id:string;title:string;body:string;story_date:string|null;story_date_text:string|null;place_text:string|null}>>([])
   const [availableMedia, setAvailableMedia] = useState<Array<{ id: string; title: string; kind: string; url?: string; tags: string[]; people: string[]; searchNames: string[]; filename: string; filenameExact: boolean }>>([])
   const [photoPickerOpen, setPhotoPickerOpen] = useState(false)
   const [photoSearch, setPhotoSearch] = useState('')
@@ -523,7 +551,7 @@ function Profile({ person, all, residences, parents, children, siblings, relatio
           }
         }
         const uniqueRows = [...new Map([...(availableResult.data ?? []), ...mediaRows, ...eventMediaRows.map((entry: any) => entry.media)].map((row: any) => [row.id, row])).values()]
-        const thumbnailUrls = uniqueRows.length ? await createFamilyMediaThumbnailUrlMaps(client, familyId, uniqueRows.map((row: any) => row.id)) : {}
+        const thumbnailUrls = uniqueRows.length ? await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, uniqueRows.map((row: any) => row.id), mediaSessionScope) : {}
         const displayUrls = thumbnailUrls as Record<string, string | undefined>
         const withUrls = mediaRows.map((row: any) => ({ id: row.id, title: row.title, story: row.historical_story ?? '', kind: row.media_kind, url: displayUrls[row.id], profile: row.id === profileId }))
         const availableWithUrls = (availableResult.data ?? []).filter((row: any) => row.media_kind === 'photo').map((row: any) => ({ id: row.id, title: row.title || 'Untitled archive item', kind: row.media_kind, url: displayUrls[row.id], tags: tagsByMedia.get(row.id) ?? [], people: namesByMedia.get(row.id) ?? [], searchNames: searchNamesByMedia.get(row.id) ?? [], filename: row.original_filename || `${row.title || 'Untitled'}${String(row.object_path ?? '').match(/\.[a-z0-9]{2,5}$/i)?.[0] ?? ''}`, filenameExact: Boolean(row.original_filename) }))
@@ -537,14 +565,14 @@ function Profile({ person, all, residences, parents, children, siblings, relatio
     }
     void loadMedia()
     return () => { active = false }
-  }, [client, familyId, person.id, events])
+  }, [client, familyId, mediaSessionScope, person.id, events])
   const profilePhoto = linkedMedia.find((media) => media.profile) ?? linkedMedia.find((media) => media.kind === 'photo')
   async function togglePhotoPicker() {
     if (photoPickerOpen) { setPhotoPickerOpen(false); return }
     setSelectedPhotoIds(linkedMedia.filter((item) => item.kind === 'photo').map((item) => item.id))
     setPhotoPickerOpen(true)
     if (client && familyId && availableMedia.length) {
-      void createFamilyMediaThumbnailUrlMaps(client, familyId, availableMedia.map((item) => item.id)).then((urls) => {
+      void createCachedFamilyMediaThumbnailUrlMaps(client, familyId, availableMedia.map((item) => item.id), mediaSessionScope).then((urls) => {
         setAvailableMedia((current) => current.map((item) => ({ ...item, url: urls[item.id] })))
       }).catch(() => { /* The current preview list remains visible if renewal fails. */ })
     }
@@ -572,6 +600,14 @@ function Profile({ person, all, residences, parents, children, siblings, relatio
   const relationshipLabel = (value: string) => ({ parent: 'Parent', step_parent: 'Step-parent', adoptive_parent: 'Adoptive parent', guardian: 'Guardian', spouse: 'Spouse', partner: 'Partner', sibling: 'Sibling', child: 'Child' }[value.toLowerCase()] ?? value.replaceAll('_', ' '))
   const parentKinds: Record<string, string> = { parent: 'Parent', step_parent: 'Step-parent', adoptive_parent: 'Adoptive parent', guardian: 'Guardian' }
   const childKinds: Record<string, string> = { parent: 'Child', step_parent: 'Step-child', adoptive_parent: 'Adopted child', guardian: 'Ward' }
+  useEffect(() => {
+    let active = true
+    if (!client || !familyId) { setLinkedStories([]); return }
+    void client.from('family_story_people').select('family_stories!inner(id,title,body,story_date,story_date_text,place_text,status)').eq('family_id', familyId).eq('family_member_id', person.id).eq('family_stories.status', 'published').then(({ data }) => {
+      if (active) setLinkedStories((data ?? []).map((row: any) => row.family_stories).filter(Boolean))
+    })
+    return () => { active = false }
+  }, [client, familyId, person.id])
   const parentEntries = parents.flatMap((id) => { const kinds = relationships.filter((relation) => relation.person_1_id === id && relation.person_2_id === person.id && relation.relationship_type in parentKinds).map((relation) => parentKinds[relation.relationship_type]); return (kinds.length ? [...new Set(kinds)] : ['Parent']).map((kind) => ({ kind, id })) })
   const childEntries = children.flatMap((id) => { const kinds = relationships.filter((relation) => relation.person_1_id === person.id && relation.person_2_id === id && relation.relationship_type in childKinds).map((relation) => childKinds[relation.relationship_type]); return (kinds.length ? [...new Set(kinds)] : ['Child']).map((kind) => ({ kind, id })) })
   const kinRows: Array<{ kind: string; id: string; caption?: string }> = [...parentEntries, ...spouses.map((id) => ({ kind: spouseStatuses[id]?.label ?? (spouses.length > 1 ? 'Partner' : 'Spouse'), id, caption: spouseStatuses[id]?.caption })), ...siblings.map((id) => ({ kind: 'Sibling', id })), ...childEntries]
@@ -620,6 +656,7 @@ function Profile({ person, all, residences, parents, children, siblings, relatio
     {(person.maiden_or_previous_names.length > 0 || person.alternate_names.length > 0) && <p className="profile-muted">Also known as: {[...person.maiden_or_previous_names, ...person.alternate_names].map((name) => name.trim()).join(', ')}</p>}{person.biography && <p className="profile-bio">{person.biography}</p>}
     <h3>Family connections</h3>{kin.length ? <div className="connection-list">{kin.map(({ kind, id, caption }) => { const relative = all.find((item) => item.id === id); return relative ? <button key={`${kind}-${id}`} onClick={() => onSelect(id)}><small>{relationshipLabel(kind)}</small><strong>{displayName(relative)}</strong>{caption && <span className="connection-status-date">{caption}</span>}</button> : null })}</div> : <p className="profile-muted">No visible relationships have been recorded.</p>}
     <h3>Life events and timeline</h3>{events.length ? <ol className="profile-events">{events.map((event) => { const readableTitle = readableEventTitle(event.title, event.event_type); const readableType = readableEventTitle(event.event_type, event.event_type); return <li key={event.id}><span>{readableTitle === readableType || readableType === 'Other' ? 'Life event' : readableType}</span><strong>{readableTitle}</strong><small>{displayDate(event.event_date, event.event_date_text, event.event_date_precision, event.event_date_end)}{event.place_text ? ` · ${event.place_text}` : ''}</small>{eventMedia[event.id]?.length ? <div className="profile-event-media">{eventMedia[event.id].map((media) => <button key={media.id} onClick={() => onOpenMedia(media.id)} aria-label={`Open ${media.title}`}><img src={media.url} alt="" loading="lazy" /><span>{media.title}</span></button>)}</div> : null}</li> })}</ol> : <p className="profile-muted">No visible birth, marriage, death, or other events have been recorded.</p>}
+    {linkedStories.length > 0 && <section className="profile-linked-stories"><h3>Family stories</h3>{linkedStories.map(story => <article key={story.id}><strong>{story.title}</strong><small>{story.story_date_text || story.story_date || 'Date not recorded'}{story.place_text ? ` · ${story.place_text}` : ''}</small><p>{story.body.slice(0,220)}{story.body.length > 220 ? '…' : ''}</p><button type="button" onClick={() => onNavigate('family-stories')}>Read in Family Stories ↗</button></article>)}</section>}
     <div className="profile-gallery-heading"><h3>Photographs and recordings</h3><span>{linkedMedia.length} linked</span></div>
     {isAdmin && mediaState === 'ready' && availableMedia.length > 0 && <div className="profile-photo-actions"><button type="button" onClick={() => void togglePhotoPicker()} aria-expanded={photoPickerOpen}>{photoPickerOpen ? 'Close photograph picker' : 'Choose photographs to link'}</button>{profilePhoto && <button className="archive-text-action" onClick={() => void setPrimary(null)}>Remove primary photograph</button>}</div>}
     {isAdmin && photoPickerOpen && <section className="profile-photo-picker" aria-label={`Choose photographs for ${profileTitle}`}>
@@ -690,6 +727,20 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
   }
   const familyUnits = useMemo(() => {
     const grouped = new Map<string, FamilyUnit>()
+    const sourceGroupsByParents = new Map<string, SourceFamilyGroup[]>()
+    for (const group of sourceFamilyGroups) {
+      const key = group.parents.slice().sort().join('|')
+      sourceGroupsByParents.set(key, [...(sourceGroupsByParents.get(key) ?? []), group])
+    }
+    const biologicalParentsByChild = new Map<string, Set<string>>()
+    const biologicalChildrenByParent = new Map<string, Set<string>>()
+    for (const relation of relations) if (relation.relationship_type === 'parent' && relation.person_1_id) {
+      const parents = biologicalParentsByChild.get(relation.person_2_id) ?? new Set<string>()
+      parents.add(relation.person_1_id); biologicalParentsByChild.set(relation.person_2_id, parents)
+      const children = biologicalChildrenByParent.get(relation.person_1_id) ?? new Set<string>()
+      children.add(relation.person_2_id); biologicalChildrenByParent.set(relation.person_1_id, children)
+    }
+    const sourceEdges = new Set(sourceFamilyGroups.flatMap((group) => group.children.flatMap((child) => group.parents.map((parent) => `${child}:${parent}`))))
     const add = (id: string, parentIds: string[], childIds: string[]) => {
       const parents = [...new Set(parentIds)].filter((personId) => peopleById.has(personId)).sort()
       const children = [...new Set(childIds)].filter((personId) => peopleById.has(personId)).sort(birthOrder)
@@ -700,7 +751,7 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     }
     const validPersonIds = new Set(peopleById.keys())
     for (const group of mergeCanonicalFamilyUnits(sourceFamilyGroups, validPersonIds)) {
-      const records = sourceFamilyGroups.filter((item) => item.parents.slice().sort().join('|') === group.parents.join('|'))
+      const records = sourceGroupsByParents.get(group.parents.join('|')) ?? []
       // Member RPC responses intentionally omit raw GEDCOM XREFs. Family-unit
       // identity must therefore come from the mapped profile IDs, which are
       // shared across administrator and member responses. Using sourceXrefs
@@ -708,21 +759,19 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       // descendants as already placed and rendered only the starting parents.
       grouped.set(`family:${group.parents.join('|')}`, { id: group.id, parents: group.parents, children: group.children.sort(birthOrder), marriages: records.flatMap((item) => item.marriage ? [item.marriage] : []), divorces: records.flatMap((item) => item.divorce ? [item.divorce] : []), separations: records.flatMap((item) => item.separation ? [item.separation] : []) })
     }
-    const inSource = (child: string, parent: string) => sourceFamilyGroups.some((group) => group.children.includes(child) && group.parents.includes(parent))
     const relationshipChildren = new Map<string, string[]>()
-    for (const relation of relations) {
-      if (relation.relationship_type !== 'parent' || !relation.person_1_id) continue
-      const parentIds = [...new Set(relations.filter((candidate) => candidate.relationship_type === 'parent' && candidate.person_2_id === relation.person_2_id && candidate.person_1_id).map((candidate) => candidate.person_1_id!))].filter((id) => peopleById.has(id)).sort()
-      if (!parentIds.length || parentIds.some((id) => inSource(relation.person_2_id, id))) continue
+    for (const [childId, sourceParents] of biologicalParentsByChild) {
+      const parentIds = [...sourceParents].filter((id) => peopleById.has(id)).sort()
+      if (!parentIds.length || parentIds.some((id) => sourceEdges.has(`${childId}:${id}`))) continue
       const key = parentIds.join('|')
-      relationshipChildren.set(key, [...new Set([...(relationshipChildren.get(key) ?? []), relation.person_2_id])])
+      relationshipChildren.set(key, [...(relationshipChildren.get(key) ?? []), childId])
     }
     for (const [key, childIds] of relationshipChildren) add(`relationship:${key}`, key.split('|'), childIds)
     for (const relation of relations.filter((item) => ['spouse','partner'].includes(item.relationship_type) && item.person_1_id)) {
       const parentIds = [relation.person_1_id!, relation.person_2_id].sort()
       if (!grouped.has(`family:${parentIds.join('|')}`)) {
-        const leftChildren = new Set(relations.filter((edge) => edge.relationship_type === 'parent' && edge.person_1_id === parentIds[0]).map((edge) => edge.person_2_id))
-        const sharedChildren = relations.filter((edge) => edge.relationship_type === 'parent' && edge.person_1_id === parentIds[1] && leftChildren.has(edge.person_2_id)).map((edge) => edge.person_2_id)
+        const leftChildren = biologicalChildrenByParent.get(parentIds[0]) ?? new Set<string>()
+        const sharedChildren = [...(biologicalChildrenByParent.get(parentIds[1]) ?? new Set<string>())].filter((child) => leftChildren.has(child))
         add(`partnership:${parentIds.join('|')}`, parentIds, sharedChildren)
       }
     }
@@ -745,7 +794,9 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     ? (selectedUnions.length ? selectedUnions : selected ? [solo(selected.id)] : [])
     : parentFamilies.length ? parentFamilies : fallbackBirth ? [fallbackBirth] : selectedUnions.length ? selectedUnions : selected ? [solo(selected.id)] : []
 
+  const layoutFinishedAt = useRef(0)
   const layout = useMemo(() => {
+    const startedAt = import.meta.env.DEV ? performance.now() : 0
     if (!selected || !baseFamilies.length) return { nodes: [] as Positioned[], lines: [] as Array<{ d: string; kind: string; dashed?: boolean; label?: string }>, width: 720, height: 360 }
     const widthOf = (unit: FamilyUnit) => Math.max(cardWidth, unit.parents.length * cardWidth + Math.max(0, unit.parents.length - 1) * partnerGap)
     const unitCollapsed = (unit: FamilyUnit) => unit.parents.some((id) => collapsed.has(id))
@@ -854,8 +905,16 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       const kind = relation.relationship_type === 'step_parent' ? 'step-parent' : relation.relationship_type === 'adoptive_parent' ? 'adoptive-parent' : 'guardian'
       lines.push({ d: `M ${parent.x} ${parent.y + cardHeight} V ${child.y}`, kind })
     }
+    if (import.meta.env.DEV) {
+      layoutFinishedAt.current = performance.now()
+      performance.measure('family-tree-layout', { start: startedAt, end: layoutFinishedAt.current })
+    }
     return { nodes: positioned, lines, width, height }
   }, [selected?.id, baseFamilies, familyIndex, peopleById, relations, collapsed, mode, depth])
+
+  useLayoutEffect(() => {
+    if (import.meta.env.DEV && layoutFinishedAt.current) performance.measure('family-tree-render-commit', { start: layoutFinishedAt.current, end: performance.now() })
+  }, [layout])
 
   const relationshipLabels = useMemo(() => {
     if (!selected) return new Map<string, string>()

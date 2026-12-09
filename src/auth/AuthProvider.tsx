@@ -3,6 +3,7 @@ import type { SupabaseClient, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { hasInvitationCallbackCredential } from '../lib/authCallback'
 import { SITE_BRAND_NAME } from '../data/branding'
+import { invalidatePrivateSessionCache } from '../lib/privateSessionCache'
 
 export type FamilyRole = 'administrator' | 'family_member' | 'read_only'
 export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'revoked'
@@ -88,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null)
       if (!session?.user) {
+        invalidatePrivateSessionCache()
         currentUserId.current = undefined
         membershipRequest.current += 1
         hasVerifiedMembership.current = false
@@ -97,6 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false)
       } else {
         const changedAccount = currentUserId.current !== session.user.id
+        if (changedAccount) invalidatePrivateSessionCache()
         currentUserId.current = session.user.id
         if (changedAccount) { membershipRequest.current += 1; hasVerifiedMembership.current = false; setMembership(null); setLoading(true) }
         // A saved session alone must never authorize an invitation or recovery password change.
@@ -151,6 +154,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { window.removeEventListener('focus', refresh); window.clearInterval(interval) }
   }, [user, loadMembership])
 
+  // Keep private in-memory archive snapshots current while a signed-in user is
+  // active. The payload is ignored; events only invalidate the local cache.
+  useEffect(() => {
+    const authClient = supabase
+    if (!authClient || !user || membership?.status !== 'active' || !membership.family_id) return
+    const tables = ['family_members', 'family_relationships', 'family_locations', 'family_events', 'family_event_people', 'family_media_references', 'family_media_people', 'family_member_profile_media', 'family_media_albums']
+    const channel = authClient.channel(`private-archive-cache-${user.id}-${membership.family_id}`)
+    let refreshTimer: number | undefined
+    const onArchiveChange = () => {
+      invalidatePrivateSessionCache()
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => window.dispatchEvent(new Event('private-archive-updated')), 120)
+    }
+    for (const table of tables) channel.on('postgres_changes', { event: '*', schema: 'public', table, filter: `family_id=eq.${membership.family_id}` }, onArchiveChange)
+    channel.on('postgres_changes', { event: '*', schema: 'public', table: 'family_memberships', filter: `user_id=eq.${user.id}` }, () => {
+      onArchiveChange()
+      queueMicrotask(() => { void loadMembership(user.id) })
+    })
+    channel.subscribe()
+    return () => { if (refreshTimer !== undefined) window.clearTimeout(refreshTimer); void authClient.removeChannel(channel) }
+  }, [user?.id, membership?.family_id, membership?.status, loadMembership])
+
   const signIn = useCallback(async (email: string, password: string) => {
     if (!supabase) return 'Authentication is not configured yet.'
     setError(null)
@@ -166,6 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (!supabase) return
+    invalidatePrivateSessionCache()
     await supabase.auth.signOut({ scope: 'local' })
     setUser(null)
     setSecureLinkUserId(null)
