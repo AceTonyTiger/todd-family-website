@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calculateKinshipLabels, mergeCanonicalFamilyUnits, type KinshipFamilyGroup, type KinshipPerson, type KinshipRelationship } from './familyTreeKinship'
+import { calculateKinshipLabels, coalesceSolePartnershipChildren, mergeCanonicalFamilyUnits, type FamilyDisplayUnit, type KinshipFamilyGroup, type KinshipPerson, type KinshipRelationship } from './familyTreeKinship'
 
 const people: KinshipPerson[] = [
   { id: 'gp1', source_sex: 'M' }, { id: 'gp2', source_sex: 'F' },
@@ -46,6 +46,36 @@ describe('canonical family tree identities and kinship labels', () => {
     ])
     expect(units.every((unit) => unit.id.length > 0)).toBe(true)
     expect(units.every((unit) => unit.sourceXrefs.length === 0)).toBe(true)
+  })
+
+  it('renders a profile once across its sole partnership and child groups while retaining the recorded parent edge', () => {
+    const units: FamilyDisplayUnit[] = [
+      { id: 'parent-edge', parents: ['focus'], children: ['child'], childParents: { child: ['focus'] } },
+      { id: 'partnership', parents: ['focus', 'partner'], children: [], childParents: {} },
+    ]
+    const relationships: KinshipRelationship[] = [
+      { person_1_id: 'focus', person_2_id: 'partner', relationship_type: 'spouse' },
+      { person_1_id: 'focus', person_2_id: 'child', relationship_type: 'parent' },
+    ]
+
+    expect(coalesceSolePartnershipChildren(units, relationships)).toEqual([
+      { id: 'partnership', parents: ['focus', 'partner'], children: ['child'], childParents: { child: ['focus'] } },
+    ])
+  })
+
+  it('does not place a child into a guessed partnership when a parent has multiple partners', () => {
+    const units: FamilyDisplayUnit[] = [
+      { id: 'parent-edge', parents: ['focus'], children: ['child'], childParents: { child: ['focus'] } },
+      { id: 'partnership-one', parents: ['focus', 'partner'], children: [], childParents: {} },
+      { id: 'partnership-two', parents: ['focus', 'other-partner'], children: [], childParents: {} },
+    ]
+    const relationships: KinshipRelationship[] = [
+      { person_1_id: 'focus', person_2_id: 'partner', relationship_type: 'spouse' },
+      { person_1_id: 'focus', person_2_id: 'other-partner', relationship_type: 'partner' },
+      { person_1_id: 'focus', person_2_id: 'child', relationship_type: 'parent' },
+    ]
+
+    expect(coalesceSolePartnershipChildren(units, relationships)).toEqual(units)
   })
 
   it('labels parent, child, spouse, full and half sibling, grandparents, aunt/uncle, niece/nephew, cousin, and descendants from edges', () => {

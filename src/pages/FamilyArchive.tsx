@@ -9,7 +9,7 @@ import { backupLocalFamilyTreeDatabase, localArchiveSyncEnabled, readLocalFamily
 import { emptyResidenceDraft, ResidenceLocationPicker, ResidenceMapPreview, type ResidenceDraft } from '../components/ResidenceLocationPicker'
 import { PersonAutocomplete } from '../components/PersonAutocomplete'
 import { hierarchy, tree, type HierarchyPointNode } from 'd3-hierarchy'
-import { calculateKinshipLabels, mergeCanonicalFamilyUnits } from '../lib/familyTreeKinship'
+import { calculateKinshipLabels, coalesceSolePartnershipChildren, mergeCanonicalFamilyUnits, type FamilyDisplayUnit } from '../lib/familyTreeKinship'
 import { maritalStatusForPair, type MaritalEventDate, type MaritalStatus } from '../lib/maritalStatus'
 import { classifyLifeStatus, dateMonth, dateYear, lifespan, type StatsEvent, type StatsPerson } from '../lib/familyStatistics'
 
@@ -703,9 +703,9 @@ function TreeCard({ person, selected, photo, relationLabel, onSelect, onOpenProf
 }
 
 function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, mode, fitKey, parentsOf, childrenOf, siblingsOf, photoByPerson, onSelect, onOpenProfile }: { people: Person[]; relations: Relation[]; sourceFamilyGroups: SourceFamilyGroup[]; selected?: Person; depth: number; mode: 'extended'|'ancestors'|'descendants'|'immediate'; fitKey: string; parentsOf: (id: string) => string[]; childrenOf: (id: string) => string[]; siblingsOf: (id: string) => string[]; photoByPerson: Record<string, string>; onSelect: (id: string) => void; onOpenProfile: (id: string) => void }) {
-  type FamilyUnit = { id: string; parents: string[]; children: string[]; marriages: MaritalEventDate[]; divorces: MaritalEventDate[]; separations: MaritalEventDate[] }
-  type TreeDatum = { unit: FamilyUnit | null; children?: TreeDatum[] }
-  type Positioned = { key: string; unit: FamilyUnit; x: number; y: number; width: number; depth: number; parentKey?: string; side: 'tree'|'ancestor' }
+  type FamilyUnit = FamilyDisplayUnit & { marriages: MaritalEventDate[]; divorces: MaritalEventDate[]; separations: MaritalEventDate[] }
+  type TreeDatum = { unit: FamilyUnit | null; children?: TreeDatum[]; viaChildId?: string }
+  type Positioned = { key: string; unit: FamilyUnit; x: number; y: number; width: number; depth: number; parentKey?: string; side: 'tree'|'ancestor'; viaChildId?: string }
   const cardWidth = 100, cardHeight = 155, partnerGap = 6, generationGap = 172, familyGap = 36, boardMargin = 36, minimumTreeScale = 0.025
   const frameRef = useRef<HTMLDivElement>(null), boardRef = useRef<HTMLDivElement>(null), explorerRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
@@ -747,7 +747,12 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       if (!parents.length) return
       const key = `family:${parents.join('|')}`
       const previous = grouped.get(key)
-      grouped.set(key, { id: previous ? `${previous.id}+${id}` : id, parents, children: [...new Set([...(previous?.children ?? []), ...children])].sort(birthOrder), marriages: previous?.marriages ?? [], divorces: previous?.divorces ?? [], separations: previous?.separations ?? [] })
+      const childParents = { ...(previous?.childParents ?? {}) }
+      for (const childId of children) {
+        const recordedParents = biologicalParentsByChild.get(childId)
+        childParents[childId] = [...new Set([...(childParents[childId] ?? []), ...(recordedParents ? [...recordedParents] : parents)].filter((parentId) => parents.includes(parentId)))]
+      }
+      grouped.set(key, { id: previous ? `${previous.id}+${id}` : id, parents, children: [...new Set([...(previous?.children ?? []), ...children])].sort(birthOrder), childParents, marriages: previous?.marriages ?? [], divorces: previous?.divorces ?? [], separations: previous?.separations ?? [] })
     }
     const validPersonIds = new Set(peopleById.keys())
     for (const group of mergeCanonicalFamilyUnits(sourceFamilyGroups, validPersonIds)) {
@@ -757,7 +762,7 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       // shared across administrator and member responses. Using sourceXrefs
       // here made every member unit's ID empty, so traversal treated all
       // descendants as already placed and rendered only the starting parents.
-      grouped.set(`family:${group.parents.join('|')}`, { id: group.id, parents: group.parents, children: group.children.sort(birthOrder), marriages: records.flatMap((item) => item.marriage ? [item.marriage] : []), divorces: records.flatMap((item) => item.divorce ? [item.divorce] : []), separations: records.flatMap((item) => item.separation ? [item.separation] : []) })
+      grouped.set(`family:${group.parents.join('|')}`, { id: group.id, parents: group.parents, children: group.children.sort(birthOrder), childParents: Object.fromEntries(group.children.map((childId) => [childId, group.parents])), marriages: records.flatMap((item) => item.marriage ? [item.marriage] : []), divorces: records.flatMap((item) => item.divorce ? [item.divorce] : []), separations: records.flatMap((item) => item.separation ? [item.separation] : []) })
     }
     const relationshipChildren = new Map<string, string[]>()
     for (const [childId, sourceParents] of biologicalParentsByChild) {
@@ -775,7 +780,7 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
         add(`partnership:${parentIds.join('|')}`, parentIds, sharedChildren)
       }
     }
-    return [...grouped.values()]
+    return coalesceSolePartnershipChildren([...grouped.values()], relations)
   }, [sourceFamilyGroups, relations, peopleById])
   const familyIndex = useMemo(() => {
     const byParent = new Map<string, FamilyUnit[]>(), byChild = new Map<string, FamilyUnit[]>()
@@ -785,11 +790,12 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     }
     return { byParent, byChild }
   }, [familyUnits])
-  const solo = (id: string): FamilyUnit => ({ id: `person:${id}`, parents: [id], children: [], marriages: [], divorces: [], separations: [] })
+  const solo = (id: string): FamilyUnit => ({ id: `person:${id}`, parents: [id], children: [], childParents: {}, marriages: [], divorces: [], separations: [] })
   const parentFamilies = selected ? familyIndex.byChild.get(selected.id) ?? [] : []
   const selectedUnions = selected ? familyIndex.byParent.get(selected.id) ?? [] : []
   const birthParentIds = selected ? [...new Set(relations.filter((relation) => relation.relationship_type === 'parent' && relation.person_2_id === selected.id && relation.person_1_id).map((relation) => relation.person_1_id!))] : []
-  const fallbackBirth = selected && birthParentIds.length ? { id: `recorded-parents:${birthParentIds.slice().sort().join('|')}`, parents: birthParentIds, children: [...new Set([selected.id, ...siblingsOf(selected.id)])].sort(birthOrder), marriages: [], divorces: [], separations: [] } : null
+  const fallbackChildren = selected ? [...new Set([selected.id, ...siblingsOf(selected.id)])].sort(birthOrder) : []
+  const fallbackBirth = selected && birthParentIds.length ? { id: `recorded-parents:${birthParentIds.slice().sort().join('|')}`, parents: birthParentIds, children: fallbackChildren, childParents: Object.fromEntries(fallbackChildren.map((childId) => [childId, birthParentIds])), marriages: [], divorces: [], separations: [] } : null
   const baseFamilies: FamilyUnit[] = mode === 'descendants'
     ? (selectedUnions.length ? selectedUnions : selected ? [solo(selected.id)] : [])
     : parentFamilies.length ? parentFamilies : fallbackBirth ? [fallbackBirth] : selectedUnions.length ? selectedUnions : selected ? [solo(selected.id)] : []
@@ -811,20 +817,20 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       return (unions.length ? unions : [solo(personId)])
         .filter((family) => !placedDescendantUnits.has(family.id))
         .map((family) => { placedDescendantUnits.add(family.id); return { family, childId: personId } })
-    }).sort((a, b) => birthOrder(a.childId, b.childId) || a.family.id.localeCompare(b.family.id)).map((item) => item.family)
-    const descendantData = (unit: FamilyUnit, level: number, path: Set<string>): TreeDatum => {
+    }).sort((a, b) => birthOrder(a.childId, b.childId) || a.family.id.localeCompare(b.family.id))
+    const descendantData = (unit: FamilyUnit, level: number, path: Set<string>, viaChildId?: string): TreeDatum => {
       const maxDepth = mode === 'immediate' ? 2 : depth
-      if (mode === 'ancestors' && level >= 1) return { unit }
-      if (mode === 'immediate' && level >= 1 && !unit.parents.includes(selected.id)) return { unit }
-      if (level >= maxDepth || unitCollapsed(unit)) return { unit }
+      if (mode === 'ancestors' && level >= 1) return { unit, viaChildId }
+      if (mode === 'immediate' && level >= 1 && !unit.parents.includes(selected.id)) return { unit, viaChildId }
+      if (level >= maxDepth || unitCollapsed(unit)) return { unit, viaChildId }
       const nextPath = new Set(path); unit.parents.forEach((id) => nextPath.add(id))
-      const children = childUnits(unit, nextPath).flatMap((childUnit) => {
+      const children = childUnits(unit, nextPath).flatMap(({ family: childUnit, childId }) => {
         const isSelectedBranch = childUnit.parents.includes(selected.id)
         if (mode === 'ancestors' && !isSelectedBranch) return []
         if (childUnit.parents.every((id) => nextPath.has(id)) && !childUnit.children.length) return []
-        return [descendantData(childUnit, level + 1, nextPath)]
+        return [descendantData(childUnit, level + 1, nextPath, childId)]
       })
-      return { unit, children }
+      return { unit, children, viaChildId }
     }
     const virtual: TreeDatum = { unit: null, children: baseFamilies.map((unit) => descendantData(unit, 0, new Set())) }
     const separation = (a: HierarchyPointNode<TreeDatum>, b: HierarchyPointNode<TreeDatum>) => ((a.data.unit ? widthOf(a.data.unit) : 0) + (b.data.unit ? widthOf(b.data.unit) : 0)) / 2 + familyGap
@@ -836,7 +842,7 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
       const key = `tree:${node.ancestors().reverse().map((item) => item.data.unit?.id ?? 'root').join('/')}`
       keyByDesc.set(node, key)
       const y = mode === 'descendants' ? node.y - generationGap : node.y - generationGap * 2
-      positions.push({ key, unit: node.data.unit, x: node.x, y, width: widthOf(node.data.unit), depth: node.depth, parentKey: node.parent ? keyByDesc.get(node.parent) : undefined, side: 'tree' })
+      positions.push({ key, unit: node.data.unit, x: node.x, y, width: widthOf(node.data.unit), depth: node.depth, parentKey: node.parent ? keyByDesc.get(node.parent) : undefined, side: 'tree', viaChildId: node.data.viaChildId })
     }
     const ancestorEdges: Array<{ upperKey: string; lowerKey: string }> = []
     const placedAncestorUnits = new Set(baseFamilies.map((unit) => unit.id))
@@ -873,15 +879,26 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     const positioned = positions.map((node) => ({ ...node, x: node.x + offsetX, y: node.y + offsetY }))
     const byKey = new Map(positioned.map((node) => [node.key, node]))
     const lines: Array<{ d: string; kind: string; dashed?: boolean; label?: string }> = []
-    const connect = (one: Positioned, two: Positioned, kind = 'branch') => {
+    const connect = (one: Positioned, two: Positioned, kind = 'branch', oneX = one.x, twoX = two.x) => {
       const upper = one.y < two.y ? one : two, lower = one.y < two.y ? two : one
       if (lower.y <= upper.y + cardHeight) return
       const mid = upper.y + cardHeight + (lower.y - upper.y - cardHeight) / 2
-      lines.push({ d: `M ${upper.x} ${upper.y + cardHeight} V ${mid} H ${lower.x} V ${lower.y}`, kind })
+      const upperX = upper === one ? oneX : twoX, lowerX = lower === one ? oneX : twoX
+      lines.push({ d: `M ${upperX} ${upper.y + cardHeight} V ${mid} H ${lowerX} V ${lower.y}`, kind })
     }
     for (const node of positioned.filter((item) => item.side === 'tree' && item.parentKey)) {
       const parent = byKey.get(node.parentKey!)
-      if (parent) connect(parent, node)
+      if (parent) {
+        const childId = node.viaChildId
+        const knownParents = childId ? parent.unit.childParents[childId] ?? [] : []
+        const parentId = knownParents.length === 1 ? knownParents[0] : undefined
+        const cardCenterX = (position: Positioned, personId: string | undefined) => {
+          if (!personId) return position.x
+          const index = position.unit.parents.indexOf(personId)
+          return index < 0 ? position.x : position.x - position.width / 2 + index * (cardWidth + partnerGap) + cardWidth / 2
+        }
+        connect(parent, node, 'branch', cardCenterX(parent, parentId), cardCenterX(node, childId))
+      }
     }
     for (const edge of ancestorEdges) {
       const upper = byKey.get(edge.upperKey), lower = byKey.get(edge.lowerKey)

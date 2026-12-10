@@ -3,6 +3,13 @@ export type KinshipRelationship = { person_1_id: string | null; person_2_id: str
 export type KinshipFamilyGroup = { xref?: string; parents: string[]; children: string[] }
 export type CanonicalFamilyUnit = { id: string; parents: string[]; children: string[]; sourceXrefs: string[] }
 
+export type FamilyDisplayUnit = {
+  id: string
+  parents: string[]
+  children: string[]
+  childParents: Record<string, string[]>
+}
+
 const parentTypes = new Set(['parent', 'step_parent', 'adoptive_parent', 'guardian'])
 const pairKey = (left: string, right: string) => `${left}\u0000${right}`
 
@@ -27,6 +34,56 @@ export function mergeCanonicalFamilyUnits(groups: KinshipFamilyGroup[], validPer
     if (group.xref) current.sourceXrefs = [...new Set([...current.sourceXrefs, group.xref])].sort()
   }
   return [...merged.values()]
+}
+
+/**
+ * Put a one-parent child group into that parent's sole recorded partnership
+ * unit so the same profile is not drawn twice. childParents keeps the actual
+ * parent edges, so the renderer can connect each child to the recorded parent
+ * without implying that the partner is also a parent.
+ */
+export function coalesceSolePartnershipChildren<T extends FamilyDisplayUnit>(
+  units: T[],
+  relationships: KinshipRelationship[],
+): T[] {
+  const partnerIdsByPerson = new Map<string, Set<string>>()
+  for (const relationship of relationships) {
+    if (!['spouse', 'partner'].includes(relationship.relationship_type) || !relationship.person_1_id) continue
+    const addPartner = (personId: string, partnerId: string) => {
+      const partners = partnerIdsByPerson.get(personId) ?? new Set<string>()
+      partners.add(partnerId)
+      partnerIdsByPerson.set(personId, partners)
+    }
+    addPartner(relationship.person_1_id, relationship.person_2_id)
+    addPartner(relationship.person_2_id, relationship.person_1_id)
+  }
+
+  const result = units.map((unit) => ({
+    ...unit,
+    parents: [...unit.parents],
+    children: [...unit.children],
+    childParents: Object.fromEntries(Object.entries(unit.childParents).map(([childId, parents]) => [childId, [...parents]])),
+  })) as T[]
+  const removed = new Set<string>()
+
+  for (const parentUnit of result) {
+    if (parentUnit.parents.length !== 1 || !parentUnit.children.length) continue
+    const [parentId] = parentUnit.parents
+    const partners = partnerIdsByPerson.get(parentId)
+    if (!partners || partners.size !== 1) continue
+    const [partnerId] = partners
+    const partnershipUnits = result.filter((unit) => unit.parents.length === 2 && unit.parents.includes(parentId) && unit.parents.includes(partnerId))
+    if (partnershipUnits.length !== 1) continue
+
+    const partnership = partnershipUnits[0]
+    partnership.children = [...new Set([...partnership.children, ...parentUnit.children])]
+    for (const childId of parentUnit.children) {
+      partnership.childParents[childId] = [...new Set([...(partnership.childParents[childId] ?? []), ...(parentUnit.childParents[childId] ?? [parentId])])]
+    }
+    removed.add(parentUnit.id)
+  }
+
+  return result.filter((unit) => !removed.has(unit.id))
 }
 
 function role(person: KinshipPerson | undefined, male: string, female: string, neutral: string) {
