@@ -25,9 +25,9 @@ type ExistingImportPerson = Pick<Person, 'given_names'|'surname'|'birth_date'>
 
 const emptyForm = { given_names: '', surname: '', maiden_or_previous_names: '', alternate_names: '', birth_date: '', birth_date_end: '', birth_date_text: '', birth_date_precision: 'unknown', death_date: '', death_date_end: '', death_date_text: '', death_date_precision: 'unknown', living_status: 'unknown', biography: '', residence_location_id: '' }
 const supabaseEnvironmentUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined
-// Version the saved controls so the old full-tree default does not override
-// the full-family starting view for returning browsers.
-const familyTreeUiKey = 'todd-family-tree-ui-state-v3'
+// Version the saved controls so existing sessions receive the shared default
+// while retaining manual changes for the rest of the current session.
+const familyTreeUiKey = 'todd-family-tree-ui-state-v4'
 type SavedTreeUi = { treeMode: 'extended'|'ancestors'|'descendants'|'immediate'; treeDepth: number }
 function readTreeUi(): SavedTreeUi | null {
   try { const value = JSON.parse(window.sessionStorage.getItem(familyTreeUiKey) ?? 'null') as Partial<SavedTreeUi> | null; if (!value || !['extended','ancestors','descendants','immediate'].includes(value.treeMode ?? '') || !Number.isInteger(value.treeDepth)) return null; return value as SavedTreeUi } catch { return null }
@@ -132,10 +132,10 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
   const [duplicateResolutions, setDuplicateResolutions] = useState<Record<string, string>>({})
   const [importConfirmed, setImportConfirmed] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
-  // Start with the entire connected tree; users can narrow the view with the
-  // existing controls and their choices persist for the current session.
-  const [treeDepth, setTreeDepth] = useState(() => readTreeUi()?.treeDepth ?? 10)
-  const [treeMode, setTreeMode] = useState<'extended'|'ancestors'|'descendants'|'immediate'>(() => readTreeUi()?.treeMode ?? 'extended')
+  // The shared starting view is the selected person's immediate family at two
+  // generations; users can change either control as before.
+  const [treeDepth, setTreeDepth] = useState(() => readTreeUi()?.treeDepth ?? 2)
+  const [treeMode, setTreeMode] = useState<'extended'|'ancestors'|'descendants'|'immediate'>(() => readTreeUi()?.treeMode ?? 'immediate')
   const [relationshipForm, setRelationshipForm] = useState({ type: 'parent', person1: '', person2: '' })
   const [eventForm, setEventForm] = useState({ person: '', type: 'birth', title: '', date: '', dateText: '', place: '', description: '' })
   const [showPersonEditor, setShowPersonEditor] = useState(false)
