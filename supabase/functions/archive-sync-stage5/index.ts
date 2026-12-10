@@ -85,15 +85,16 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
    const requests=mapArray(body.items,'download list');if(!requests.length||requests.length>100)fail('Media download batch must contain between 1 and 100 items.')
    const catalog=await getMediaCatalog(db,actor,false),result=[]
    for(const request of requests){
-    if(!UUID.test(request.media_id??'')||!['archive','story'].includes(request.source_kind))fail('Media download request is invalid.')
+    if(!UUID.test(request.media_id??'')||!['archive','story'].includes(request.source_kind)||!['original','thumbnail'].includes(request.variant??'original'))fail('Media download request is invalid.')
     const list=request.source_kind==='archive'?catalog.archive_media:catalog.story_photos
     const item=(list??[]).find((x:any)=>x.id===request.media_id)
     if(!item)fail('The requested media is not in the authorized hosted archive catalog.')
-    const bucket=request.source_kind==='archive'?item.bucket_id:'family-stories-private',objectPath=item.object_path
+    const variant=request.variant??'original';if(variant==='thumbnail'&&request.source_kind!=='archive')fail('Story thumbnail download is not available through this request.')
+    const bucket=request.source_kind==='archive'?item.bucket_id:'family-stories-private',objectPath=variant==='thumbnail'?item.thumbnail_object_path:item.object_path
     if(!['family-archive-private','family-noticeboard-private','family-stories-private'].includes(bucket)||typeof objectPath!=='string')fail('The requested original is not in an approved private media bucket.')
     const signed=await db.storage.from(bucket).createSignedUrl(objectPath,120)
     if(signed.error||!signed.data?.signedUrl)fail('A short-lived private download link could not be created.')
-    result.push({media_id:item.id,source_kind:request.source_kind,url:signed.data.signedUrl,bytes:item.file_size_bytes??null,checksum_sha256:item.checksum_sha256??null})
+    result.push({media_id:item.id,source_kind:request.source_kind,variant,url:signed.data.signedUrl,bytes:variant==='original'?item.file_size_bytes??null:null,checksum_sha256:variant==='original'?item.checksum_sha256??null:null})
    }
    return reply({status:'signed',items:result},200,headers)
   }
@@ -219,7 +220,7 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
    for(const item of items){if(!UUID.test(item.id)||!HASH.test(item.sha256)||!HASH.test(item.thumbnail_sha256)||!['photo','video'].includes(item.media_kind)||!/^\.(jpg|jpeg|png|webp|mov|mp4)$/.test(item.extension)||!/^\.(jpg|png)$/.test(item.thumbnail_extension))fail('Media checksum or type is invalid.');if(item.media_kind==='video'&&item.bytes>15728640)fail('Video exceeds the 15 MiB limit.');if(!Number.isInteger(item.bytes)||item.bytes<0||item.bytes>67108864||!Number.isInteger(item.thumbnail_bytes)||item.thumbnail_bytes<0||item.thumbnail_bytes>12582912)fail('Media object exceeds configured limits.')
     const existing=await db.from('family_media_references').select('id,checksum_sha256').eq('family_id',FAMILY).eq('checksum_sha256',item.sha256).maybeSingle();if(existing.error)fail('Existing media checksum could not be checked.');if(existing.data){result.push({id:item.id,status:'duplicate',hosted_id:existing.data.id});continue}if(storyHashes.has(item.sha256)){result.push({id:item.id,status:'duplicate',hosted_id:null,source:'published_story'});continue}
     const idCollision=await db.from('family_media_references').select('id,checksum_sha256').eq('family_id',FAMILY).eq('id',item.id).maybeSingle();if(idCollision.error||idCollision.data)fail('Local media ID already belongs to a different hosted record; review required.')
-    const original=`${FAMILY}/archive/${item.sha256}${item.extension}`,thumb=`${FAMILY}/thumbnails/${item.sha256}${item.thumbnail_extension}`
+    const original=`${FAMILY}/archive/${item.sha256}${item.extension}`,thumb=`${FAMILY}/thumbnails/${item.thumbnail_sha256}${item.thumbnail_extension}`
     const existingOriginal=await db.storage.from('family-archive-private').download(original);const originalExists=!existingOriginal.error&&Boolean(existingOriginal.data)
     const existingThumbnail=await db.storage.from('family-archive-private').download(thumb);const thumbnailExists=!existingThumbnail.error&&Boolean(existingThumbnail.data)
     const a=originalExists?null:await db.storage.from('family-archive-private').createSignedUploadUrl(original,{upsert:false});if(a?.error||(!originalExists&&!a?.data?.signedUrl))fail('Private original upload URL could not be created.')
@@ -234,7 +235,7 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
    const bytes=new Uint8Array(await object.data.arrayBuffer());const digest=await crypto.subtle.digest('SHA-256',bytes);const actual=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');if(actual!==item.checksum_sha256)fail('Uploaded original checksum does not match.')
    const thumb=await db.storage.from('family-archive-private').download(item.thumbnail_object_path);if(thumb.error||thumb.data.size!==item.thumbnail_bytes)fail('Uploaded private thumbnail is missing or has the wrong size.')
    const thumbBytes=new Uint8Array(await thumb.data.arrayBuffer());const thumbDigest=await crypto.subtle.digest('SHA-256',thumbBytes);const thumbActual=[...new Uint8Array(thumbDigest)].map(x=>x.toString(16).padStart(2,'0')).join('');if(thumbActual!==item.thumbnail_sha256)fail('Uploaded thumbnail checksum does not match.')
-   const rpc=await db.rpc('finalize_archive_sync_media',{p_item:item,p_actor_user_id:actor});if(rpc.error)fail('Media metadata or approved tag links could not be finalized.')
+   const rpc=await db.rpc('finalize_archive_sync_media',{p_item:item,p_actor_user_id:actor});if(rpc.error){const code=String(rpc.error.code??'DB_ERROR').replace(/[^A-Z0-9_]/gi,'').slice(0,24)||'DB_ERROR';fail(`Media metadata or approved tag links could not be finalized (${code}).`)}
    return reply({status:rpc.data?.status,id:rpc.data?.id},200,headers)
   }
   if(action==='link_profile_photo'){
