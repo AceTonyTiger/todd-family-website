@@ -33,6 +33,23 @@ function normalizeStoredDate(value:any){if(value?.rawDate!==undefined)return per
 function normalizeStoredEvents(events:any[]){return(events??[]).map(e=>({type:e.type,title:e.title,description:e.description??'',place:e.place??'',sources:e.sources??[],...normalizeStoredDate(e)}))}
 function normalizeStoredMarriage(value:any){return value?{...normalizeStoredDate(value),place:value.place??''}:null}
 
+async function getMediaCatalog(db:any,actor:string,hashLegacy=true){
+ const result=await db.rpc('get_family_media_sync_catalog',{p_family_id:FAMILY,p_actor_user_id:actor})
+ if(result.error||!result.data)fail('Hosted media catalog could not be read safely.')
+ const catalog=result.data
+ // Older story-photo rows predate checksum metadata. Hash their private
+ // originals on the server so the desktop can detect byte-identical files.
+ for(const photo of catalog.story_photos??[]){
+  if(!hashLegacy)continue
+  if(photo.checksum_sha256)continue
+  const object=await db.storage.from('family-stories-private').download(photo.object_path)
+  if(object.error||!object.data)fail('A published story original could not be verified for duplicate detection.')
+  const digest=await crypto.subtle.digest('SHA-256',await object.data.arrayBuffer())
+  photo.checksum_sha256=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('')
+ }
+ return catalog
+}
+
 export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
  const origin=req.headers.get('origin');if(!allowedOrigin(origin))return new Response('Origin is not allowed',{status:403})
  const headers=cors(origin);if(req.method==='OPTIONS')return new Response('ok',{headers});if(req.method!=='POST')return reply({error:'POST required.'},405,headers)
@@ -42,12 +59,14 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
  const db=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}})
  try{
   const body=await bodyJson(req);const action=body?.action
-  if(!['get_mappings','get_media_context','preview_gedcom','apply_gedcom','repair_source_baseline','prepare_media','finalize_media','link_profile_photo','record_run','storage_usage'].includes(action))return reply({error:'Operation is not supported.'},400,headers)
+  if(!['get_mappings','get_media_context','preview_gedcom','apply_gedcom','repair_source_baseline','prepare_media','finalize_media','link_profile_photo','record_run','storage_usage','media_catalog','media_download_urls'].includes(action))return reply({error:'Operation is not supported.'},400,headers)
   const family=await db.from('families').select('id,slug').eq('id',FAMILY).single();if(family.error||family.data?.slug!=='todd-family')fail('Hosted archive identity could not be verified.')
-  const localFamily=body.local_family_id??LOCAL_FAMILY;if(localFamily!==LOCAL_FAMILY)fail('Local family ID is not the verified archive.')
-  const mappingRows=await readAllRows(()=>db.from('family_archive_sync_mappings').select('gedcom_xref,local_person_id,hosted_person_id').eq('source_project',PROJECT).eq('source_family_id',LOCAL_FAMILY).eq('hosted_family_id',FAMILY),'gedcom_xref')
-  if(mappingRows.some((r:any)=>!new RegExp(`^${XREF}$`).test(r.gedcom_xref)||!UUID.test(r.hosted_person_id??''))
-    ||new Set(mappingRows.map((r:any)=>r.gedcom_xref)).size!==mappingRows.length)fail('Verified GEDCOM identity mappings contain duplicate or invalid identities.')
+  const needsGedcom=['get_mappings','preview_gedcom','apply_gedcom','repair_source_baseline'].includes(action)
+  const localFamily=body.local_family_id??LOCAL_FAMILY
+  if(needsGedcom&&localFamily!==LOCAL_FAMILY)fail('Local family ID is not the verified archive.')
+  const mappingRows=needsGedcom?await readAllRows(()=>db.from('family_archive_sync_mappings').select('gedcom_xref,local_person_id,hosted_person_id').eq('source_project',PROJECT).eq('source_family_id',LOCAL_FAMILY).eq('hosted_family_id',FAMILY),'gedcom_xref'):[]
+  if(needsGedcom&&(mappingRows.some((r:any)=>!new RegExp(`^${XREF}$`).test(r.gedcom_xref)||!UUID.test(r.hosted_person_id??''))
+    ||new Set(mappingRows.map((r:any)=>r.gedcom_xref)).size!==mappingRows.length))fail('Verified GEDCOM identity mappings contain duplicate or invalid identities.')
   const byXref=new Map(mappingRows.map((r:any)=>[r.gedcom_xref,r]))
   if(action==='get_mappings')return reply({status:'mapped',count:mappingRows.length,mappings:mappingRows},200,headers)
   if(action==='get_media_context'){
@@ -57,6 +76,27 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
   const administrators=await db.from('family_memberships').select('user_id').eq('family_id',FAMILY).eq('role','administrator').eq('status','active').order('created_at',{ascending:true}).limit(1)
   if(administrators.error||!administrators.data?.[0]?.user_id)fail('Active hosted administrator membership is required.')
   const actor=administrators.data[0].user_id
+
+  if(action==='media_catalog'){
+   const catalog=await getMediaCatalog(db,actor)
+   return reply({status:'catalog',...catalog},200,headers)
+  }
+  if(action==='media_download_urls'){
+   const requests=mapArray(body.items,'download list');if(!requests.length||requests.length>100)fail('Media download batch must contain between 1 and 100 items.')
+   const catalog=await getMediaCatalog(db,actor,false),result=[]
+   for(const request of requests){
+    if(!UUID.test(request.media_id??'')||!['archive','story'].includes(request.source_kind))fail('Media download request is invalid.')
+    const list=request.source_kind==='archive'?catalog.archive_media:catalog.story_photos
+    const item=(list??[]).find((x:any)=>x.id===request.media_id)
+    if(!item)fail('The requested media is not in the authorized hosted archive catalog.')
+    const bucket=request.source_kind==='archive'?item.bucket_id:'family-stories-private',objectPath=item.object_path
+    if(!['family-archive-private','family-noticeboard-private','family-stories-private'].includes(bucket)||typeof objectPath!=='string')fail('The requested original is not in an approved private media bucket.')
+    const signed=await db.storage.from(bucket).createSignedUrl(objectPath,120)
+    if(signed.error||!signed.data?.signedUrl)fail('A short-lived private download link could not be created.')
+    result.push({media_id:item.id,source_kind:request.source_kind,url:signed.data.signedUrl,bytes:item.file_size_bytes??null,checksum_sha256:item.checksum_sha256??null})
+   }
+   return reply({status:'signed',items:result},200,headers)
+  }
 
   if(action==='repair_source_baseline'){
    if(typeof body.source_sha256!=='string'||!HASH.test(body.source_sha256))fail('GEDCOM baseline repair request is invalid.')
@@ -173,9 +213,11 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
   if(action==='prepare_media'){
    const items=mapArray(body.items,'media list')
    const result=[]
+   const catalog=await getMediaCatalog(db,actor)
+   const storyHashes=new Set((catalog.story_photos??[]).map((photo:any)=>photo.checksum_sha256).filter((value:any)=>HASH.test(value??'')))
    const album=await db.from('family_media_albums').select('id').eq('family_id',FAMILY).eq('title','Archive media').maybeSingle();if(album.error||!album.data?.id)fail('Existing hosted archive album could not be matched.')
    for(const item of items){if(!UUID.test(item.id)||!HASH.test(item.sha256)||!HASH.test(item.thumbnail_sha256)||!['photo','video'].includes(item.media_kind)||!/^\.(jpg|jpeg|png|webp|mov|mp4)$/.test(item.extension)||!/^\.(jpg|png)$/.test(item.thumbnail_extension))fail('Media checksum or type is invalid.');if(item.media_kind==='video'&&item.bytes>15728640)fail('Video exceeds the 15 MiB limit.');if(!Number.isInteger(item.bytes)||item.bytes<0||item.bytes>67108864||!Number.isInteger(item.thumbnail_bytes)||item.thumbnail_bytes<0||item.thumbnail_bytes>12582912)fail('Media object exceeds configured limits.')
-    const existing=await db.from('family_media_references').select('id,checksum_sha256').eq('family_id',FAMILY).eq('checksum_sha256',item.sha256).maybeSingle();if(existing.error)fail('Existing media checksum could not be checked.');if(existing.data){result.push({id:item.id,status:'duplicate',hosted_id:existing.data.id});continue}
+    const existing=await db.from('family_media_references').select('id,checksum_sha256').eq('family_id',FAMILY).eq('checksum_sha256',item.sha256).maybeSingle();if(existing.error)fail('Existing media checksum could not be checked.');if(existing.data){result.push({id:item.id,status:'duplicate',hosted_id:existing.data.id});continue}if(storyHashes.has(item.sha256)){result.push({id:item.id,status:'duplicate',hosted_id:null,source:'published_story'});continue}
     const idCollision=await db.from('family_media_references').select('id,checksum_sha256').eq('family_id',FAMILY).eq('id',item.id).maybeSingle();if(idCollision.error||idCollision.data)fail('Local media ID already belongs to a different hosted record; review required.')
     const original=`${FAMILY}/archive/${item.sha256}${item.extension}`,thumb=`${FAMILY}/thumbnails/${item.sha256}${item.thumbnail_extension}`
     const existingOriginal=await db.storage.from('family-archive-private').download(original);const originalExists=!existingOriginal.error&&Boolean(existingOriginal.data)
@@ -206,9 +248,9 @@ export async function archiveSyncStage5Handler(req:Request):Promise<Response>{
    return reply({status:'complete',run_id:recorded.data},200,headers)
   }
   if(action==='storage_usage'){
-   const queue=[FAMILY];let objects=0,bytes=0
-   while(queue.length){const prefix=queue.shift()!;for(let offset=0;;offset+=1000){const page=await db.storage.from('family-archive-private').list(prefix,{limit:1000,offset});if(page.error)fail('Private Storage inventory could not be read.');const rows=page.data??[];for(const row of rows){if(row.id===null||row.metadata===null)queue.push(`${prefix}/${row.name}`);else{objects++;bytes+=Number(row.metadata?.size??0)}}if(rows.length<1000)break}}
-   return reply({status:'usage',objects,bytes},200,headers)
+   const usage:any={status:'usage',buckets:{}}
+   for(const bucket of ['family-archive-private','family-noticeboard-private','family-stories-private']){const queue=[FAMILY];let objects=0,bytes=0;while(queue.length){const prefix=queue.shift()!;for(let offset=0;;offset+=1000){const page=await db.storage.from(bucket).list(prefix,{limit:1000,offset});if(page.error)fail('Private Storage inventory could not be read.');const rows=page.data??[];for(const row of rows){if(row.id===null||row.metadata===null)queue.push(`${prefix}/${row.name}`);else{objects++;bytes+=Number(row.metadata?.size??0)}}if(rows.length<1000)break}}const details=await db.storage.getBucket(bucket);usage.buckets[bucket]={objects,bytes,max_file_size_bytes:details.data?.file_size_limit??null}}
+   usage.project_quota='not exposed by Supabase Storage API';return reply(usage,200,headers)
   }
   return reply({error:'Unsupported action.'},400,headers)
  }catch(e){return reply({error:e instanceof Error?e.message:'Archive sync operation failed safely.'},409,headers)}
