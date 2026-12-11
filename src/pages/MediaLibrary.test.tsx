@@ -40,6 +40,27 @@ describe('synthetic media library', () => {
     expect(screen.getByLabelText(/short edited preview/i)).toHaveAttribute('type', 'file')
   })
 
+  it('shows direct multi-file upload only to archive editors and previews selected files', async () => {
+    const onUploadMedia = vi.fn(async () => ({ items: [], duplicates: [] }))
+    const archive = {
+      items: [], albums: [], people: [{ id: 'person-1', name: 'Sample Relative', searchNames: [], birthYear: 1950 }],
+      events: [], locations: [], reviews: [], canEdit: true, onUploadMedia,
+      onSync: vi.fn(), onPersonClick: vi.fn(), onUpdate: vi.fn(), onTogglePerson: vi.fn(), onToggleEvent: vi.fn(),
+      onSetUnidentified: vi.fn(), onSetProfilePicture: vi.fn(), onCreateAlbum: vi.fn(), onAssignAlbum: vi.fn(),
+      onResolveTag: vi.fn(), onIgnoreTag: vi.fn(), onRefreshPreview: vi.fn(), onRefreshOriginal: vi.fn(),
+    } as unknown as ArchiveMediaData
+    render(<MediaLibrary archive={archive} />)
+    fireEvent.click(screen.getByRole('button', { name: /upload media/i }))
+    const form = screen.getByRole('form', { name: 'Upload media form' })
+    const file = new File(['synthetic image bytes'], 'synthetic-image.png', { type: 'image/png' })
+    fireEvent.change(within(form).getByLabelText('Choose photographs or video files'), { target: { files: [file] } })
+    expect(await screen.findByAltText('Preview of synthetic-image.png')).toBeInTheDocument()
+    expect(within(form).getByText(/64 MB.*15 MB/i)).toBeInTheDocument()
+    expect(within(form).getByLabelText('Date precision')).toHaveValue('unknown')
+    expect(within(form).getByRole('group', { name: 'Associate family members' })).toHaveTextContent('Sample Relative')
+    expect(onUploadMedia).not.toHaveBeenCalled()
+  })
+
   it('keeps private gallery cards on thumbnails and requests the original only when opened', async () => {
     const original = 'https://private.invalid/full-resolution.jpg'
     const photo = { ...demoMediaItems.find((item) => item.kind === 'photo')!, id: 'private-photo', image: 'https://private.invalid/thumbnail.jpg', thumbnail: 'https://private.invalid/thumbnail.jpg', hasPrivateOriginal: true }

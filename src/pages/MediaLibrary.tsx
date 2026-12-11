@@ -30,6 +30,7 @@ export type ArchiveMediaData = {
   onIgnoreTag: (reviewId: string) => Promise<void>
   onRefreshPreview: (mediaId: string) => Promise<string>
   onRefreshOriginal: (mediaId: string) => Promise<string>
+  onUploadMedia?: (input: { files: File[]; title: string; description: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; albumId: string; onProgress: (complete: number, total: number, filename: string) => void }) => Promise<{ items: MediaItem[]; duplicates: string[] }>
   onCreateExternalVideo?: (input: { title: string; description: string; externalVideoUrl: string; dateValue: string; dateText: string; datePrecision: string; locationId: string; personIds: string[]; thumbnailMediaId: string; finderTags: string; thumbnailFile?: File; sourceVideoFile?: File; previewFile?: File; sensitivity: string }) => Promise<MediaItem>
 }
 type Props = {
@@ -64,7 +65,7 @@ function dateFacet(item: MediaItem) {
   return item.year ? `decade:${Math.floor(item.year / 10) * 10}` : 'unknown'
 }
 
-async function makeLocalVideoThumbnail(file: File): Promise<File> {
+export async function makeLocalVideoThumbnail(file: File): Promise<File> {
   const url = URL.createObjectURL(file)
   const video = document.createElement('video')
   video.muted = true; video.preload = 'metadata'; video.src = url
@@ -90,6 +91,23 @@ async function makeLocalVideoThumbnail(file: File): Promise<File> {
   } finally {
     video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url)
   }
+}
+
+export async function makeImageThumbnail(file: File): Promise<File> {
+  const url = URL.createObjectURL(file)
+  const image = new Image()
+  try {
+    await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error('decode')); image.src = url })
+    const scale = Math.min(1, 640 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('canvas')
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86))
+    if (!blob) throw new Error('encode')
+    return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-thumbnail.jpg`, { type: 'image/jpeg' })
+  } finally { URL.revokeObjectURL(url) }
 }
 
 export function MediaLibrary({ initialType = 'all', initialMediaId = '', initialPhotoQueueIds = [], onInitialMediaOpened, loadState = 'ready', errorMessage = 'The media library could not be loaded.', onRetry, items = demoMediaItems, canDownload = true, archive }: Props) {
@@ -131,6 +149,23 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   const [editExternalVideoUrl, setEditExternalVideoUrl] = useState('')
   const [editSensitivity, setEditSensitivity] = useState('sensitive')
   const [showExternalVideoForm, setShowExternalVideoForm] = useState(false)
+  const [showUploadForm, setShowUploadForm] = useState(false)
+  const [uploadFiles, setUploadFiles] = useState<File[]>([])
+  const [uploadPreviews, setUploadPreviews] = useState<string[]>([])
+  const [uploadTitle, setUploadTitle] = useState('')
+  const [uploadDescription, setUploadDescription] = useState('')
+  const [uploadDateValue, setUploadDateValue] = useState('')
+  const [uploadDateText, setUploadDateText] = useState('')
+  const [uploadDatePrecision, setUploadDatePrecision] = useState('unknown')
+  const [uploadLocationId, setUploadLocationId] = useState('')
+  const [uploadPersonIds, setUploadPersonIds] = useState<string[]>([])
+  const [uploadAlbumId, setUploadAlbumId] = useState('')
+  const [createUploadAlbum, setCreateUploadAlbum] = useState(false)
+  const [uploadAlbumTitle, setUploadAlbumTitle] = useState('')
+  const [uploadMemberSearch, setUploadMemberSearch] = useState('')
+  const [uploadProgress, setUploadProgress] = useState('')
+  const [uploadError, setUploadError] = useState('')
+  const [uploadBusy, setUploadBusy] = useState(false)
   const [newVideo, setNewVideo] = useState({ title: '', description: '', externalVideoUrl: '', dateValue: '', dateText: '', datePrecision: 'unknown', locationId: '', personIds: [] as string[], thumbnailMediaId: '', finderTags: '', sensitivity: 'general' })
   const [newVideoPreview, setNewVideoPreview] = useState<File | undefined>()
   const [newVideoSource, setNewVideoSource] = useState<File | undefined>()
@@ -150,6 +185,12 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
   const audioPlayerRef = useRef<HTMLAudioElement>(null)
   const openRequestRef = useRef(0)
   const previewRefreshRef = useRef(new Set<string>())
+
+  useEffect(() => {
+    const urls = uploadFiles.map((file) => URL.createObjectURL(file))
+    setUploadPreviews(urls)
+    return () => urls.forEach((url) => URL.revokeObjectURL(url))
+  }, [uploadFiles])
 
   const selectedMedia = useMemo(() => media.find((item) => item.id === selectedMediaId) ?? null, [media, selectedMediaId])
 
@@ -368,6 +409,51 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     finally { setSaving(false) }
   }
 
+  function addUploadFiles(selected: FileList | File[]) {
+    const incoming = [...selected]
+    const allowed = incoming.filter((file) => {
+      const extension = file.name.split('.').pop()?.toLocaleLowerCase()
+      const ok = (file.type.startsWith('image/') && ['jpg','jpeg','png','webp'].includes(extension ?? ''))
+        || (['mp4','mov'].includes(extension ?? '') && (file.type.startsWith('video/') || !file.type))
+      if (!ok) setUploadError(`${file.name}: choose JPEG, PNG, WebP, MP4 or MOV files.`)
+      else if (extension && ['mp4','mov'].includes(extension) && file.size > 15 * 1024 * 1024) setUploadError(`${file.name}: videos must be 15 MB or smaller.`)
+      else if (file.size > 64 * 1024 * 1024) setUploadError(`${file.name}: files must be 64 MB or smaller.`)
+      return ok && file.size <= (['mp4','mov'].includes(extension ?? '') ? 15 : 64) * 1024 * 1024
+    })
+    if (allowed.length) {
+      setUploadFiles((current) => [...current, ...allowed.filter((file) => !current.some((existing) => existing.name === file.name && existing.size === file.size && existing.lastModified === file.lastModified))])
+      setUploadError('')
+    }
+  }
+
+  async function uploadMedia(event: FormEvent) {
+    event.preventDefault()
+    if (!archive?.canEdit || !archive.onUploadMedia || !uploadFiles.length) return
+    setUploadBusy(true); setUploadError(''); setUploadProgress('Preparing files…')
+    try {
+      let albumId = uploadAlbumId
+      if (createUploadAlbum) {
+        const title = uploadAlbumTitle.trim()
+        if (!title) throw new Error('Enter a name for the new album.')
+        if (albums.some((album) => album.title.toLocaleLowerCase() === title.toLocaleLowerCase())) throw new Error('An album with that name already exists.')
+        const created = await archive.onCreateAlbum(title, '')
+        setAlbums((current) => [...current, created]); albumId = created.id
+      }
+      const result = await archive.onUploadMedia({
+        files: uploadFiles, title: uploadTitle.trim(), description: uploadDescription.trim(),
+        dateValue: uploadDateValue, dateText: uploadDateText.trim(), datePrecision: uploadDatePrecision,
+        locationId: uploadLocationId, personIds: uploadPersonIds, albumId,
+        onProgress: (complete, total, filename) => setUploadProgress(`Uploading ${complete} of ${total}: ${filename}`),
+      })
+      setMedia((current) => [...result.items, ...current])
+      setSelectedType('all'); setAlbumFilter('all'); setSearch('')
+      setUploadProgress(result.duplicates.length ? `Uploaded ${result.items.length}; skipped ${result.duplicates.length} duplicate file${result.duplicates.length === 1 ? '' : 's'}.` : `Uploaded ${result.items.length} file${result.items.length === 1 ? '' : 's'}.`)
+      setEditStatus(result.duplicates.length ? `Upload complete. Duplicate files skipped: ${result.duplicates.join(', ')}.` : `Upload complete. ${result.items.length} item${result.items.length === 1 ? '' : 's'} added to the private archive.`)
+      setUploadFiles([]); setUploadTitle(''); setUploadDescription(''); setUploadDateValue(''); setUploadDateText(''); setUploadDatePrecision('unknown'); setUploadLocationId(''); setUploadPersonIds([]); setUploadAlbumId(''); setCreateUploadAlbum(false); setUploadAlbumTitle('')
+    } catch (error) { setUploadError(error instanceof Error ? error.message : 'The selected media could not be uploaded.') }
+    finally { setUploadBusy(false) }
+  }
+
   async function toggleEvent(mediaId: string, eventId: string, selected: boolean) {
     if (!archive?.canEdit) return
     try {
@@ -441,10 +527,25 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     <div className="media-library-wrap">
       <header className="media-page-heading">
         <div><p className="eyebrow"><span className="eyebrow-mark">✳</span> {archive ? 'Private family collection' : 'A family media library'}</p><h1>Photographs, films<br /><em>& recordings.</em></h1><p className="media-heading-copy">{archive ? 'Original archive media stored in private family Storage.' : 'Browse a small, fictional collection of places, moments and sounds. Every person and record here is synthetic.'}</p></div>
-        <div className="media-heading-aside"><span className="media-heading-icon">▧</span><strong>{counts.all}</strong><small>{archive ? 'private items' : 'sample items'}</small><span className="media-synthetic-stamp">{archive ? 'PRIVATE ARCHIVE' : 'SYNTHETIC EXAMPLES'}</span>{archive?.canEdit && <button type="button" className="media-secondary" onClick={() => { setShowExternalVideoForm((open) => !open); setEditError('') }}>{showExternalVideoForm ? 'Cancel' : '＋ Add external video'}</button>}{archive?.canEdit && localArchiveSyncEnabled() && <button type="button" className="media-secondary archive-sync-action" onClick={() => void synchronizeArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : initialType === 'video' ? 'Sync short videos' : 'Sync Family Archive'}</button>}</div>
+        <div className="media-heading-aside"><span className="media-heading-icon">▧</span><strong>{counts.all}</strong><small>{archive ? 'private items' : 'sample items'}</small><span className="media-synthetic-stamp">{archive ? 'PRIVATE ARCHIVE' : 'SYNTHETIC EXAMPLES'}</span>{archive?.canEdit && archive.onUploadMedia && <button type="button" className="media-primary" onClick={() => { setShowUploadForm((open) => !open); setUploadError('') }}>{showUploadForm ? 'Cancel upload' : '＋ Upload Media'}</button>}{archive?.canEdit && <button type="button" className="media-secondary" onClick={() => { setShowExternalVideoForm((open) => !open); setEditError('') }}>{showExternalVideoForm ? 'Cancel' : '＋ Add external video'}</button>}{archive?.canEdit && localArchiveSyncEnabled() && <button type="button" className="media-secondary archive-sync-action" onClick={() => void synchronizeArchive()} disabled={syncBusy}>{syncBusy ? 'Syncing…' : initialType === 'video' ? 'Sync short videos' : 'Sync Family Archive'}</button>}</div>
       </header>
       {(syncSummary || syncError) && <p className={syncError ? 'media-inline-error' : 'media-sync-summary'} role={syncError ? 'alert' : 'status'}>{syncError || syncSummary}</p>}
       {syncBusy && <p className="archive-sync-progress" role="status"><span aria-hidden="true" />Scanning the archive and subfolders, checking duplicates, reading Finder tags, and preparing private thumbnails…</p>}
+      {showUploadForm && archive?.canEdit && archive.onUploadMedia && <form className="media-album-form media-direct-upload" aria-label="Upload media form" onSubmit={(event) => void uploadMedia(event)}>
+        <p className="eyebrow">Administrator upload · private archive</p><h2>Upload photographs and videos</h2><p>Original files stay at full quality in private family Storage. A smaller preview is created for the gallery.</p>
+        <label className="media-upload-drop" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addUploadFiles(event.dataTransfer.files) }}><span>Drop files here or choose from your device</span><input type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,.jpg,.jpeg,.png,.webp,.mp4,.mov" aria-label="Choose photographs or video files" onChange={(event) => { if (event.target.files) addUploadFiles(event.target.files); event.target.value = '' }} /><small>JPEG, PNG or WebP photographs up to 64 MB; MP4 or MOV video up to 15 MB.</small></label>
+        {uploadFiles.length > 0 && <div className="media-upload-previews" aria-label="Selected media previews">{uploadFiles.map((file, index) => <article key={`${file.name}:${file.size}:${file.lastModified}`}><div>{file.type.startsWith('image/') ? <img src={uploadPreviews[index]} alt={`Preview of ${file.name}`} /> : <video src={uploadPreviews[index]} muted playsInline preload="metadata" aria-label={`Preview of ${file.name}`} />}</div><strong title={file.name}>{file.name}</strong><small>{(file.size / 1024 / 1024).toFixed(1)} MB</small><button type="button" aria-label={`Remove ${file.name}`} onClick={() => setUploadFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}>Remove</button></article>)}</div>}
+        <label>Title <span className="media-optional">Optional · defaults to each filename</span><input maxLength={180} value={uploadTitle} onChange={(event) => setUploadTitle(event.target.value)} /></label>
+        <label>Description<textarea rows={3} maxLength={5000} value={uploadDescription} onChange={(event) => setUploadDescription(event.target.value)} /></label>
+        <div className="media-form-row"><label>Date taken<input type="date" value={uploadDateValue} onChange={(event) => setUploadDateValue(event.target.value)} /></label><label>Date precision<select value={uploadDatePrecision} onChange={(event) => setUploadDatePrecision(event.target.value)}><option value="unknown">Unknown</option><option value="exact">Exact</option><option value="approximate">Approximate</option></select></label></div>
+        <label>Date note <span className="media-optional">Optional · e.g. around 1960 or summer 1974</span><input maxLength={160} value={uploadDateText} onChange={(event) => setUploadDateText(event.target.value)} /></label>
+        <label>Location<select value={uploadLocationId} onChange={(event) => setUploadLocationId(event.target.value)}><option value="">Location unknown</option>{archive?.locations.map((location) => <option key={location.id} value={location.id}>{location.label}</option>)}</select></label>
+        <div className="media-upload-members"><label>Find family members<input type="search" value={uploadMemberSearch} onChange={(event) => setUploadMemberSearch(event.target.value)} placeholder="Search names" /></label><fieldset><legend>Associate family members</legend>{archive?.people.filter((person) => `${person.name} ${person.searchNames.join(' ')}`.toLocaleLowerCase().includes(uploadMemberSearch.toLocaleLowerCase())).map((person) => <label key={person.id}><input type="checkbox" checked={uploadPersonIds.includes(person.id)} onChange={(event) => setUploadPersonIds((current) => event.target.checked ? [...new Set([...current, person.id])] : current.filter((id) => id !== person.id))} />{person.name}{person.birthYear ? ` · ${person.birthYear}` : ''}</label>)}</fieldset><small>{uploadPersonIds.length} selected</small></div>
+        <label>Album<select value={createUploadAlbum ? '__new__' : uploadAlbumId} onChange={(event) => { if (event.target.value === '__new__') { setCreateUploadAlbum(true); setUploadAlbumId('') } else { setCreateUploadAlbum(false); setUploadAlbumId(event.target.value) } }}><option value="">Unsorted</option>{albums.map((album) => <option key={album.id} value={album.id}>{album.title}</option>)}<option value="__new__">＋ Create a new album</option></select></label>
+        {createUploadAlbum && <label>New album name<input required maxLength={60} value={uploadAlbumTitle} onChange={(event) => setUploadAlbumTitle(event.target.value)} /></label>}
+        {uploadProgress && <p className="media-upload-progress" role="status">{uploadProgress}</p>}{uploadError && <p className="media-inline-error" role="alert">{uploadError}</p>}
+        <div className="media-upload-actions"><button type="button" className="media-secondary" onClick={() => { setShowUploadForm(false); setUploadFiles([]); setUploadError(''); setUploadProgress('') }} disabled={uploadBusy}>Cancel</button><button type="submit" className="media-primary" disabled={uploadBusy || !uploadFiles.length}>{uploadBusy ? 'Uploading…' : `Upload ${uploadFiles.length || ''} media file${uploadFiles.length === 1 ? '' : 's'}`}</button></div>
+      </form>}
       {showExternalVideoForm && archive?.canEdit && <form className="media-album-form hybrid-video-form" aria-label="Add external video form" onSubmit={(event) => void createExternalVideo(event)}>
         <p className="eyebrow">Google Drive home movie</p><h2>Add a video entry</h2><p>The original stays on your Mac and in Drive. Selecting it here generates and uploads only a still thumbnail to private Supabase Storage.</p>
         <label>Title<input required maxLength={180} value={newVideo.title} onChange={(event) => setNewVideo((value) => ({ ...value, title: event.target.value }))} /></label>

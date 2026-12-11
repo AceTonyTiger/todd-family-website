@@ -5,7 +5,7 @@ import { createCachedFamilyMediaSignedUrl, createCachedFamilyMediaThumbnailUrlMa
 import { getPrivateSessionValue, invalidatePrivateSessionCache } from '../lib/privateSessionCache'
 import { syncLocalFamilyArchive, syncLocalVideos } from '../lib/localArchiveSync'
 import { isAllowedEditedVideoPreview, validateExternalVideoUrl } from '../lib/externalVideoLink'
-import { MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
+import { makeImageThumbnail, makeLocalVideoThumbnail, MediaLibrary, type ArchiveMediaData } from './MediaLibrary'
 
 type MemberRow = { id: string; given_names: string; surname: string; birth_date: string | null; maiden_or_previous_names: string[]; alternate_names: string[] }
 type MediaRow = { id: string; media_kind: 'photo' | 'video' | 'audio'; title: string; description: string; historical_story: string; object_path: string | null; bucket_id: string; thumbnail_object_path: string | null; external_video_url: string | null; sensitivity: 'general' | 'sensitive' | 'child'; original_filename: string | null; captured_date: string | null; captured_date_text: string | null; captured_date_precision: string; location_id: string | null; album_id: string | null; family_media_people: Array<{ family_member_id: string }>; family_media_events: Array<{ event_id: string }>; family_media_unidentified_people: Array<{ id: string }> }
@@ -167,6 +167,74 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
             thumbnailUrl = signed?.signedUrl ?? ''
           }
           return { id: created.id, kind: 'video' as const, title: input.title, description: input.description, story: '', image: thumbnailUrl, thumbnail: thumbnailUrl || undefined, originalFilename: input.sourceVideoFile?.name ?? input.previewFile?.name, alt: input.title || 'External family video', albumId: '', dateLabel: input.dateText || (input.dateValue || 'Date unknown'), datePrecision: input.datePrecision === 'approximate' ? 'approximate' as const : input.datePrecision === 'unknown' ? 'unknown' as const : 'exact' as const, year: input.dateValue ? Number(input.dateValue.slice(0, 4)) : undefined, location: linkedLocation?.label ?? '', people: linkedPeople.map(displayName), addedAt: new Date().toISOString(), personIds: input.personIds, locationId: input.locationId || null, dateText: input.dateText, dateValue: input.dateValue, externalVideoUrl: externalUrl, hasPrivateOriginal: Boolean(objectPath), sensitivity: input.sensitivity as 'general' | 'sensitive' | 'child' }
+        },
+        onUploadMedia: async (input) => {
+          if (!isAdmin || !client || !familyId || !user?.id) throw new Error('Only an active administrator can upload directly to the private archive.')
+          const uploaded: ArchiveMediaData['items'] = [], duplicates: string[] = []
+          for (let index = 0; index < input.files.length; index += 1) {
+            const file = input.files[index]
+            input.onProgress(index + 1, input.files.length, file.name)
+            const extension = `.${file.name.split('.').pop()?.toLocaleLowerCase() ?? ''}`
+            const isVideo = ['.mp4', '.mov'].includes(extension)
+            const allowed = isVideo ? ['.mp4', '.mov'].includes(extension) && (file.type.startsWith('video/') || !file.type) : ['.jpg', '.jpeg', '.png', '.webp'].includes(extension) && file.type.startsWith('image/')
+            if (!allowed) throw new Error(`${file.name}: choose JPEG, PNG, WebP, MP4 or MOV files.`)
+            if (file.size > (isVideo ? 15 : 64) * 1024 * 1024) throw new Error(`${file.name}: ${isVideo ? 'Videos must be 15 MB or smaller.' : 'Files must be 64 MB or smaller.'}`)
+            const bytes = new Uint8Array(await file.arrayBuffer())
+            const checksum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((value) => value.toString(16).padStart(2, '0')).join('')
+            const duplicateResult = await client.from('family_media_references').select('id').eq('family_id', familyId).eq('checksum_sha256', checksum).limit(1).maybeSingle()
+            if (duplicateResult.error) throw new Error(`Could not check whether ${file.name} is already in the archive.`)
+            if (duplicateResult.data) { duplicates.push(file.name); continue }
+            const thumbnail = isVideo ? await makeLocalVideoThumbnail(file) : await makeImageThumbnail(file)
+            const thumbnailBytes = new Uint8Array(await thumbnail.arrayBuffer())
+            const thumbnailChecksum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', thumbnailBytes))].map((value) => value.toString(16).padStart(2, '0')).join('')
+            const objectPath = `${familyId}/archive/${checksum}${extension}`
+            const thumbnailPath = `${familyId}/thumbnails/${thumbnailChecksum}.jpg`
+            let uploadedOriginal = false
+            const result = await client.storage.from('family-archive-private').upload(objectPath, file, { contentType: file.type || (extension === '.mov' ? 'video/quicktime' : extension === '.mp4' ? 'video/mp4' : extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg'), cacheControl: '3600', upsert: false })
+            if (result.error) throw new Error(`Original upload failed for ${file.name}. Check the private Storage limit, administrator access, or whether an earlier upload already created this checksum path.`)
+            uploadedOriginal = true
+            const thumbnailResult = await client.storage.from('family-archive-private').upload(thumbnailPath, thumbnail, { contentType: 'image/jpeg', cacheControl: '3600', upsert: true })
+            if (thumbnailResult.error) { await client.storage.from('family-archive-private').remove([objectPath]); throw new Error(`A private thumbnail could not be uploaded for ${file.name}.`) }
+            const mediaId = crypto.randomUUID()
+            const title = input.title || file.name.replace(/\.[^.]+$/, '')
+            const inserted = await client.from('family_media_references').insert({
+              id: mediaId, family_id: familyId, bucket_id: 'family-archive-private', object_path: objectPath,
+              thumbnail_object_path: thumbnailPath, media_kind: isVideo ? 'video' : 'photo', title, description: input.description,
+              file_size_bytes: file.size, checksum_sha256: checksum, original_filename: file.name,
+              captured_date: input.dateValue || null, captured_date_text: input.dateText || null,
+              captured_date_precision: input.datePrecision, location_id: input.locationId || null,
+              album_id: input.albumId || null, sensitivity: 'sensitive', created_by: user.id,
+            }).select('id').single()
+            if (inserted.error || !inserted.data) {
+              const paths = [uploadedOriginal ? objectPath : null].filter((value): value is string => Boolean(value))
+              if (paths.length) await client.storage.from('family-archive-private').remove(paths)
+              throw new Error(`The archive rejected metadata for ${file.name}; uploaded private objects were removed.`)
+            }
+            if (input.personIds.length) {
+              const linked = await client.from('family_media_people').insert(input.personIds.map((personId) => ({ family_id: familyId, media_id: mediaId, family_member_id: personId, role: 'depicted' })))
+              if (linked.error) {
+                await client.from('family_media_references').delete().eq('family_id', familyId).eq('id', mediaId)
+                const paths = [uploadedOriginal ? objectPath : null].filter((value): value is string => Boolean(value))
+                if (paths.length) await client.storage.from('family-archive-private').remove(paths)
+                throw new Error(`The family member links for ${file.name} could not be saved; the incomplete archive entry was removed.`)
+              }
+            }
+            invalidatePrivateSessionCache()
+            const preview = await createCachedFamilyMediaThumbnailUrlMaps(client, familyId, [mediaId], sessionScope)
+            const location = locationResult.data?.find((item: any) => item.id === input.locationId)
+            const linkedPeople = input.personIds.map((id) => people.find((person) => person.id === id)).filter((person): person is MemberRow => Boolean(person))
+            uploaded.push({
+              id: mediaId, kind: isVideo ? 'video' : 'photo', title, description: input.description, image: preview[mediaId] ?? '', thumbnail: preview[mediaId],
+              alt: title, albumId: input.albumId, dateLabel: input.dateText || (input.dateValue ? input.dateValue : 'Date unknown'),
+              datePrecision: input.datePrecision === 'approximate' ? 'approximate' : input.datePrecision === 'unknown' ? 'unknown' : 'exact',
+              year: input.dateValue ? Number(input.dateValue.slice(0, 4)) : undefined, location: location?.label ?? '', people: linkedPeople.map(displayName),
+              addedAt: new Date().toISOString(), personIds: input.personIds, locationId: input.locationId || null,
+              dateText: input.dateText, dateValue: input.dateValue, mimeType: file.type, hasPrivateOriginal: true, sensitivity: 'sensitive', originalFilename: file.name,
+            })
+          }
+          invalidatePrivateSessionCache()
+          await load()
+          return { items: uploaded, duplicates }
         },
         onUpdate: async (id, patch) => {
           const safeExternalLink = patch.externalVideoUrl ? validateExternalVideoUrl(patch.externalVideoUrl) : null
