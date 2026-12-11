@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type WheelEvent, type TouchEvent } from 'react'
 import { useAuth } from '../auth/AuthProvider'
 import { useViewAs } from '../auth/ViewAsContext'
 import { parseGedcom, type GedcomPreview } from '../lib/gedcom'
@@ -691,7 +691,7 @@ function Profile({ person, all, residences, parents, children, siblings, relatio
   </aside>
 }
 
-function TreeCard({ person, selected, photo, relationLabel, onSelect, onOpenProfile, canCollapse, collapsed, onToggle }: { person: Person; selected: boolean; photo?: string; relationLabel?: string; onSelect: (id: string) => void; onOpenProfile: (id: string) => void; canCollapse: boolean; collapsed: boolean; onToggle: (id: string) => void }) {
+function TreeCard({ person, selected, photo, relationLabel, onSelect, onOpenProfile, onZoomToPerson, canCollapse, collapsed, onToggle }: { person: Person; selected: boolean; photo?: string; relationLabel?: string; onSelect: (id: string) => void; onOpenProfile: (id: string) => void; onZoomToPerson: (id: string) => void; canCollapse: boolean; collapsed: boolean; onToggle: (id: string) => void }) {
   const name = displayName(person)
   const year = (date: string | null, text: string | null) => (date ?? text ?? '').match(/(?:^|\D)(1[0-9]{3}|20[0-9]{2}|21[0-9]{2})(?:\D|$)/)?.[1] ?? ''
   const birth = year(person.birth_date, person.birth_date_text)
@@ -699,21 +699,25 @@ function TreeCard({ person, selected, photo, relationLabel, onSelect, onOpenProf
   const death = hasDeath ? year(person.death_date, person.death_date_text) : ''
   const lifeYears = birth && death ? `${birth}–${death}` : birth ? `${birth}–${hasDeath ? '?' : 'Living'}` : death ? `?–${death}` : hasDeath ? 'Dates unknown' : 'Living'
   const placeholder = person.source_sex === 'M' ? 'male' : person.source_sex === 'F' ? 'female' : 'neutral'
-  return <div className={`tree-node ${selected ? 'selected' : ''}`} data-person-id={person.id}><button className="tree-person" onClick={() => onSelect(person.id)} aria-label={`Make ${name} the Starting Person, ${lifeYears}`} aria-pressed={selected}><span className="tree-avatar">{photo ? <img src={photo} alt="" loading="lazy" /> : <span className={`tree-placeholder tree-placeholder-${placeholder}`} aria-hidden="true"><svg viewBox="0 0 100 100" focusable="false">{person.source_sex === 'F' ? <><circle cx="50" cy="39" r="20" fill="#e49a7c"/><path d="M25 43c-5-25 9-38 26-38 17 0 28 14 24 39-5-5-8-13-9-22-10 7-24 10-41 9z" fill="#963d27"/><circle cx="78" cy="30" r="9" fill="#963d27"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#b7563b"/></> : person.source_sex === 'M' ? <><circle cx="50" cy="40" r="19" fill="#79abc0"/><path d="M31 38c1-19 11-29 25-27 12 1 18 10 17 24-7-5-16-9-26-9-4 6-9 10-16 12z" fill="#3d4966"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#465875"/></> : <><circle cx="50" cy="38" r="19" fill="#aab7bd"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#687781"/></>}</svg></span>}</span><span className="tree-person-copy"><strong title={name}>{name}</strong>{relationLabel && <em className="tree-person-relation">{relationLabel}</em>}<small className="tree-life-dates" title={hasDeath && !death ? 'Death recorded; year unavailable' : undefined}>{lifeYears}</small></span></button><button type="button" className="tree-profile-button" onClick={(event) => { event.stopPropagation(); onOpenProfile(person.id) }} aria-label={`View profile for ${name}`} title="View profile">↗</button>{canCollapse && <button type="button" className="tree-branch-toggle" onClick={(event) => { event.stopPropagation(); onToggle(person.id); }} aria-label={`${collapsed ? 'Expand' : 'Collapse'} family branch for ${name}`} aria-expanded={!collapsed}>{collapsed ? '⌄' : '⌃'}</button>}</div>
+  return <div className={`tree-node ${selected ? 'selected' : ''}`} data-person-id={person.id}><button className="tree-person" onClick={() => onSelect(person.id)} onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onZoomToPerson(person.id) }} aria-label={`Make ${name} the Starting Person, ${lifeYears}`} aria-pressed={selected}><span className="tree-avatar">{photo ? <img src={photo} alt="" loading="lazy" /> : <span className={`tree-placeholder tree-placeholder-${placeholder}`} aria-hidden="true"><svg viewBox="0 0 100 100" focusable="false">{person.source_sex === 'F' ? <><circle cx="50" cy="39" r="20" fill="#e49a7c"/><path d="M25 43c-5-25 9-38 26-38 17 0 28 14 24 39-5-5-8-13-9-22-10 7-24 10-41 9z" fill="#963d27"/><circle cx="78" cy="30" r="9" fill="#963d27"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#b7563b"/></> : person.source_sex === 'M' ? <><circle cx="50" cy="40" r="19" fill="#79abc0"/><path d="M31 38c1-19 11-29 25-27 12 1 18 10 17 24-7-5-16-9-26-9-4 6-9 10-16 12z" fill="#3d4966"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#465875"/></> : <><circle cx="50" cy="38" r="19" fill="#aab7bd"/><path d="M13 100c2-24 17-37 37-37s35 13 37 37z" fill="#687781"/></>}</svg></span>}</span><span className="tree-person-copy"><strong title={name}>{name}</strong>{relationLabel && <em className="tree-person-relation">{relationLabel}</em>}<small className="tree-life-dates" title={hasDeath && !death ? 'Death recorded; year unavailable' : undefined}>{lifeYears}</small></span></button><button type="button" className="tree-profile-button" onClick={(event) => { event.stopPropagation(); onOpenProfile(person.id) }} aria-label={`View profile for ${name}`} title="View profile">↗</button>{canCollapse && <button type="button" className="tree-branch-toggle" onClick={(event) => { event.stopPropagation(); onToggle(person.id); }} aria-label={`${collapsed ? 'Expand' : 'Collapse'} family branch for ${name}`} aria-expanded={!collapsed}>{collapsed ? '⌄' : '⌃'}</button>}</div>
 }
 
 function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, mode, fitKey, parentsOf, childrenOf, siblingsOf, photoByPerson, onSelect, onOpenProfile }: { people: Person[]; relations: Relation[]; sourceFamilyGroups: SourceFamilyGroup[]; selected?: Person; depth: number; mode: 'extended'|'ancestors'|'descendants'|'immediate'; fitKey: string; parentsOf: (id: string) => string[]; childrenOf: (id: string) => string[]; siblingsOf: (id: string) => string[]; photoByPerson: Record<string, string>; onSelect: (id: string) => void; onOpenProfile: (id: string) => void }) {
   type FamilyUnit = FamilyDisplayUnit & { marriages: MaritalEventDate[]; divorces: MaritalEventDate[]; separations: MaritalEventDate[] }
   type TreeDatum = { unit: FamilyUnit | null; children?: TreeDatum[]; viaChildId?: string }
   type Positioned = { key: string; unit: FamilyUnit; x: number; y: number; width: number; depth: number; parentKey?: string; side: 'tree'|'ancestor'; viaChildId?: string }
-  const cardWidth = 100, cardHeight = 155, partnerGap = 6, generationGap = 172, familyGap = 36, boardMargin = 36, minimumTreeScale = 0.025
+  const cardWidth = 100, cardHeight = 155, partnerGap = 6, generationGap = 172, familyGap = 36, boardMargin = 36, minimumTreeScale = 0.1, maximumTreeScale = 3
   const frameRef = useRef<HTMLDivElement>(null), boardRef = useRef<HTMLDivElement>(null), explorerRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+  const pinchRef = useRef<{ distance: number; midpoint: { x: number; y: number } } | null>(null)
   const [zoom, setZoom] = useState(() => readTreeCanvasOnReturn(fitKey)?.zoom ?? 1)
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(readTreeCanvasOnReturn(fitKey)?.collapsed ?? []))
   const [fitTransition, setFitTransition] = useState(false)
+  const [manualView, setManualView] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
   const [fullScreen, setFullScreen] = useState(false)
   const zoomRef = useRef(zoom); zoomRef.current = zoom
+  const manualViewRef = useRef(false); manualViewRef.current = manualView
   const pendingCanvasRestoreRef = useRef<SavedTreeCanvas | null>(null)
   const hasInitialSelection = useRef(false)
 
@@ -952,6 +956,43 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     const rect = card.getBoundingClientRect(), outer = frame.getBoundingClientRect()
     frame.scrollTo({ left: frame.scrollLeft + rect.left - outer.left - (outer.width - rect.width) / 2, top: frame.scrollTop + rect.top - outer.top - (outer.height - rect.height) / 2, behavior })
   }
+  const zoomAround = (nextZoom: number, point?: { x: number; y: number }, behavior: ScrollBehavior = 'instant') => {
+    const frame = frameRef.current
+    const previous = zoomRef.current
+    const clamped = Math.max(minimumTreeScale, Math.min(maximumTreeScale, nextZoom))
+    if (!frame || Math.abs(clamped - previous) < 0.001) return
+    const bounds = frame.getBoundingClientRect()
+    const x = point?.x ?? bounds.left + bounds.width / 2
+    const y = point?.y ?? bounds.top + bounds.height / 2
+    const localX = x - bounds.left, localY = y - bounds.top
+    const boardX = (frame.scrollLeft + localX) / previous
+    const boardY = (frame.scrollTop + localY) / previous
+    setManualView(true)
+    setZoom(clamped)
+    requestAnimationFrame(() => frame.scrollTo({ left: Math.max(0, boardX * clamped - localX), top: Math.max(0, boardY * clamped - localY), behavior }))
+  }
+  const zoomToPerson = (id: string) => {
+    const frame = frameRef.current, card = frame?.querySelector<HTMLElement>(`[data-person-id="${CSS.escape(id)}"]`)
+    if (!frame || !card) return
+    const target = Math.max(1.25, Math.min(1.6, maximumTreeScale))
+    const rect = card.getBoundingClientRect()
+    const centerX = rect.left + rect.width / 2, centerY = rect.top + rect.height / 2
+    zoomAround(target, { x: centerX, y: centerY }, 'smooth')
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const updated = card.getBoundingClientRect(), view = frame.getBoundingClientRect()
+      frame.scrollTo({ left: frame.scrollLeft + updated.left - view.left - (view.width - updated.width) / 2, top: frame.scrollTop + updated.top - view.top - (view.height - updated.height) / 2, behavior: 'smooth' })
+    }))
+  }
+  const findMatches = useMemo(() => {
+    const needle = findQuery.trim().toLocaleLowerCase()
+    if (!needle) return []
+    const ids = new Set(layout.nodes.flatMap((node) => node.unit.parents))
+    return [...ids].map((id) => peopleById.get(id)).filter((person): person is Person => Boolean(person)).filter((person) => {
+      const name = `${displayName(person)} ${person.maiden_or_previous_names.join(' ')} ${person.alternate_names.join(' ')}`.toLocaleLowerCase()
+      const year = person.birth_date?.slice(0, 4) ?? person.birth_date_text ?? ''
+      return `${name} ${year}`.includes(needle)
+    }).slice(0, 30)
+  }, [findQuery, layout.nodes, peopleById])
   const centerTree = (behavior: ScrollBehavior = 'instant') => {
     const frame = frameRef.current
     if (!frame) return
@@ -967,6 +1008,7 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     // breathing room for browser scrollbar rounding and high-DPI transforms;
     // a 32px margin clipped the bottom edge by a few pixels in Safari.
     const fitPadding = 96
+    setManualView(false)
     setZoom(Math.max(minimumTreeScale, Math.min(1, (frame.clientWidth - fitPadding) / layout.width, (frame.clientHeight - fitPadding) / layout.height)))
     requestAnimationFrame(() => requestAnimationFrame(() => centerTree(behavior)))
   }
@@ -995,11 +1037,11 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     let settling = true
     const settleTimer = window.setTimeout(() => { settling = false }, 700)
     const observer = new ResizeObserver(() => {
-      if (settling || restoringSavedCanvas) return
+      if (settling || restoringSavedCanvas || manualViewRef.current) return
       fitToScreen('instant')
     })
     observer.observe(frame)
-    const onWindowResize = () => fitToScreen('instant')
+    const onWindowResize = () => { if (!manualViewRef.current) fitToScreen('instant') }
     window.addEventListener('resize', onWindowResize)
     const consumeRestoreTimer = returningFromProfile
       ? window.setTimeout(() => { try { window.sessionStorage.removeItem('todd-family-tree-restore-canvas') } catch { /* Optional session state. */ } }, 1000)
@@ -1048,21 +1090,37 @@ function TreeDiagram({ people, relations, sourceFamilyGroups, selected, depth, m
     if (!drag || !frame) return
     frame.scrollLeft = drag.left - (event.clientX - drag.x); frame.scrollTop = drag.top - (event.clientY - drag.y)
   }
+  const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+    if (!event.ctrlKey && !event.metaKey) return
+    event.preventDefault()
+    zoomAround(zoomRef.current * Math.exp(-event.deltaY * 0.004), { x: event.clientX, y: event.clientY })
+  }
+  const onTouchMove = (event: TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 2) return
+    event.preventDefault()
+    const [a, b] = Array.from(event.touches)
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+    const previous = pinchRef.current
+    const midpoint = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 }
+    if (previous) zoomAround(zoomRef.current * (distance / previous.distance), midpoint)
+    pinchRef.current = { distance, midpoint }
+  }
 
   return <div ref={explorerRef} className={`tree-explorer ${fullScreen ? 'tree-is-fullscreen' : ''}`}>
     <div className="tree-explorer-toolbar" role="toolbar" aria-label="Family tree navigation">
-      <div className="tree-zoom-controls"><button type="button" aria-label="Zoom out" onClick={() => setZoom((value) => Math.max(minimumTreeScale, +(value - 0.1).toFixed(2)))}>−</button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label="Zoom in" onClick={() => setZoom((value) => Math.min(2, +(value + 0.1).toFixed(2)))}>＋</button></div>
+      <div className="tree-zoom-controls"><button type="button" aria-label="Zoom out" onClick={() => zoomAround(zoomRef.current - 0.1)}>−</button><span aria-live="polite">{Math.round(zoom * 100)}%</span><button type="button" aria-label="Zoom in" onClick={() => zoomAround(zoomRef.current + 0.1)}>＋</button></div>
+      <label className="tree-find-zoom"><span>Find &amp; Zoom</span><input type="search" list="tree-find-results" value={findQuery} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && findMatches[0]) { zoomToPerson(findMatches[0].id); setFindQuery('') } }} placeholder="Search people" aria-label="Find a person in this tree" /><datalist id="tree-find-results">{findMatches.map((person) => <option key={person.id} value={`${displayName(person)}${person.birth_date ? ` · ${person.birth_date.slice(0, 4)}` : ''}`} />)}</datalist><select aria-label="Search results" value="" onChange={(event) => { if (event.target.value) { zoomToPerson(event.target.value); setFindQuery('') } }}><option value="">{findQuery ? `${findMatches.length} matches` : 'Select a person'}</option>{findMatches.map((person) => <option key={person.id} value={person.id}>{displayName(person)}{person.birth_date ? ` · b. ${person.birth_date.slice(0, 4)}` : person.birth_date_text ? ` · b. ${person.birth_date_text}` : ''}</option>)}</select></label>
       <button type="button" aria-label="Fit to screen" onClick={() => fitToScreen()}>Fit to screen</button><button type="button" aria-label="Centre selected person" onClick={() => centerSelected()}>Centre selected</button><button type="button" aria-label="Reset view" onClick={resetView}>Reset view</button>
       <button type="button" onClick={() => { const node = explorerRef.current; if (!node) return; if (document.fullscreenElement) void document.exitFullscreen(); else void node.requestFullscreen().catch(() => undefined) }}>{fullScreen ? 'Exit full screen' : 'Full screen'}</button>
     </div>
     <div className="tree-pan-hint">Drag the chart to pan · select a person for their profile · use +/− to zoom</div>
     <div className="tree-relationship-legend" aria-label="Family tree relationship legend"><span><i className="partner" />Current marriage or partnership</span><span><i className="partner former" />Divorced or separated relationship</span><span><i />Recorded parent/child</span><span><i className="step" />Step-parent</span><span><i className="adoptive" />Adoptive parent or guardian</span></div>
-    <div ref={frameRef} className={`tree-scroll tree-pan-frame ${fitTransition ? 'tree-selection-transition' : ''}`} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={() => { dragRef.current = null }} onPointerCancel={() => { dragRef.current = null }}>
+    <div ref={frameRef} className={`tree-scroll tree-pan-frame ${fitTransition ? 'tree-selection-transition' : ''}`} onWheel={onWheel} onTouchStart={(event) => { if (event.touches.length === 2) { event.preventDefault(); const [a,b] = Array.from(event.touches); pinchRef.current = { distance: Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY), midpoint: { x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2 } } } }} onTouchMove={onTouchMove} onTouchEnd={() => { pinchRef.current = null }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={() => { dragRef.current = null }} onPointerCancel={() => { dragRef.current = null }}>
       <div className="tree-board-scale" style={{ width: layout.width * zoom, height: layout.height * zoom }}>
         <div ref={boardRef} className="tree-board tree-board-redesigned tree-hierarchy-board" style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}>
           <svg className="tree-link-layer" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`} aria-label="Recorded family connections">{layout.lines.map((line, index) => <path key={`${line.kind}-${index}`} d={line.d} className={`tree-link-${line.kind}${line.dashed ? ' tree-link-former' : ''}`}><title>{line.label ?? (line.kind === 'partner' ? 'Recorded spouse or partner' : 'Recorded family relationship')}</title></path>)}</svg>
           {layout.nodes.map((node) => <div key={node.key} className="tree-family-unit" style={{ left: node.x - node.width / 2, top: node.y, width: node.width }} data-family-unit={node.unit.id} data-family-node-key={node.key} data-parent-unit-key={node.parentKey ?? ''} data-parent-ids={node.unit.parents.join(' ')} data-child-ids={node.unit.children.join(' ')}>
-            {node.unit.parents.map((id) => peopleById.get(id)).filter((person): person is Person => Boolean(person)).map((person) => <TreeCard key={`${node.key}:${person.id}`} person={person} selected={person.id === selected?.id} photo={photoByPerson[person.id]} relationLabel={relationshipLabels.get(person.id)} onSelect={onSelect} onOpenProfile={onOpenProfile} canCollapse={hasBranch(person.id)} collapsed={node.unit.parents.some((parent) => collapsed.has(parent))} onToggle={toggleBranch} />)}
+            {node.unit.parents.map((id) => peopleById.get(id)).filter((person): person is Person => Boolean(person)).map((person) => <TreeCard key={`${node.key}:${person.id}`} person={person} selected={person.id === selected?.id} photo={photoByPerson[person.id]} relationLabel={relationshipLabels.get(person.id)} onSelect={onSelect} onOpenProfile={onOpenProfile} onZoomToPerson={zoomToPerson} canCollapse={hasBranch(person.id)} collapsed={node.unit.parents.some((parent) => collapsed.has(parent))} onToggle={toggleBranch} />)}
           </div>)}
         </div>
       </div>
