@@ -86,7 +86,9 @@ export async function makeLocalVideoThumbnail(file: File): Promise<File> {
     canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale)
     canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86))
-    if (!blob) throw new Error('encode')
+    if (!blob || blob.type !== 'image/jpeg' || blob.size < 4) throw new Error('encode')
+    const signature = new Uint8Array(await blob.slice(0, 3).arrayBuffer())
+    if (signature[0] !== 0xff || signature[1] !== 0xd8 || signature[2] !== 0xff) throw new Error('encode')
     return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-thumbnail.jpg`, { type: 'image/jpeg' })
   } finally {
     video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url)
@@ -105,7 +107,9 @@ export async function makeImageThumbnail(file: File): Promise<File> {
     if (!context) throw new Error('canvas')
     context.drawImage(image, 0, 0, canvas.width, canvas.height)
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86))
-    if (!blob) throw new Error('encode')
+    if (!blob || blob.type !== 'image/jpeg' || blob.size < 4) throw new Error('encode')
+    const signature = new Uint8Array(await blob.slice(0, 3).arrayBuffer())
+    if (signature[0] !== 0xff || signature[1] !== 0xd8 || signature[2] !== 0xff) throw new Error('encode')
     return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-thumbnail.jpg`, { type: 'image/jpeg' })
   } finally { URL.revokeObjectURL(url) }
 }
@@ -413,7 +417,7 @@ export function MediaLibrary({ initialType = 'all', initialMediaId = '', initial
     const incoming = [...selected]
     const allowed = incoming.filter((file) => {
       const extension = file.name.split('.').pop()?.toLocaleLowerCase()
-      const ok = (file.type.startsWith('image/') && ['jpg','jpeg','png','webp'].includes(extension ?? ''))
+      const ok = ((file.type.startsWith('image/') || !file.type) && ['jpg','jpeg','png','webp'].includes(extension ?? ''))
         || (['mp4','mov'].includes(extension ?? '') && (file.type.startsWith('video/') || !file.type))
       if (!ok) setUploadError(`${file.name}: choose JPEG, PNG, WebP, MP4 or MOV files.`)
       else if (extension && ['mp4','mov'].includes(extension) && file.size > 15 * 1024 * 1024) setUploadError(`${file.name}: videos must be 15 MB or smaller.`)

@@ -42,13 +42,16 @@ export async function createFamilyMediaUrlHandler(request: Request): Promise<Res
   if (!authorization) return response({ error: 'Authentication required.' }, 401, cors)
   if (!url || !publishable || !privilegedApiKey) return response({ error: 'Server configuration incomplete.' }, 500, cors)
 
-  let body: { family_id?: string; media_id?: string; media_ids?: string[]; expires_in?: number; include_thumbnails?: boolean; include_originals?: boolean }
+  let body: { action?: string; family_id?: string; media_id?: string; media_ids?: string[]; paths?: string[]; expires_in?: number; include_thumbnails?: boolean; include_originals?: boolean }
   try { body = await request.json() } catch { return response({ error: 'Invalid request body.' }, 400, cors) }
   const familyId = body.family_id ?? ''
   const mediaIds = Array.isArray(body.media_ids) ? [...new Set(body.media_ids)] : [body.media_id ?? '']
   const expiresIn = body.expires_in ?? MAX_TTL_SECONDS
-  if (!/^[0-9a-f-]{36}$/i.test(familyId) || mediaIds.length < 1 || mediaIds.length > 100 || mediaIds.some((id) => !/^[0-9a-f-]{36}$/i.test(id))
-      || !Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_TTL_SECONDS) {
+  if (!/^[0-9a-f-]{36}$/i.test(familyId)) {
+    return response({ error: 'A valid family ID is required.' }, 400, cors)
+  }
+  if (body.action !== 'cleanup-upload' && (mediaIds.length < 1 || mediaIds.length > 100 || mediaIds.some((id) => !/^[0-9a-f-]{36}$/i.test(id))
+      || !Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_TTL_SECONDS)) {
     return response({ error: `Provide valid IDs (up to 100 media items) and an expiry from 1 to ${MAX_TTL_SECONDS} seconds.` }, 400, cors)
   }
 
@@ -61,9 +64,36 @@ export async function createFamilyMediaUrlHandler(request: Request): Promise<Res
 
   const service = createClient(url, privilegedApiKey, { auth: { persistSession: false, autoRefreshToken: false } })
   const { data: membership, error: membershipError } = await service.from('family_memberships')
-    .select('status').eq('family_id', familyId).eq('user_id', user.id).maybeSingle()
+    .select('status,role').eq('family_id', familyId).eq('user_id', user.id).maybeSingle()
   if (membershipError) return response({ error: 'Unable to verify family access.' }, 500, cors)
   if (membership?.status !== 'active') return response({ error: 'Active family membership required.' }, 403, cors)
+
+  if (body.action === 'cleanup-upload') {
+    if (membership.role !== 'administrator') return response({ error: 'Active administrator membership required to clean up an incomplete upload.' }, 403, cors)
+    const paths = Array.isArray(body.paths) ? [...new Set(body.paths)] : []
+    const pathPattern = new RegExp(`^${familyId}/(?:archive/[a-f0-9]{64}\\.(?:jpe?g|png|webp|mp4|mov)|thumbnails/[a-f0-9]{64}\\.jpg)$`, 'i')
+    if (paths.length < 1 || paths.length > 4 || paths.some((path) => typeof path !== 'string' || !pathPattern.test(path))) {
+      return response({ error: 'Only checksum-addressed archive originals and JPEG thumbnails from this family can be cleaned up.' }, 400, cors)
+    }
+
+    const [originalReferences, thumbnailReferences] = await Promise.all([
+      service.from('family_media_references').select('object_path').eq('family_id', familyId).in('object_path', paths),
+      service.from('family_media_references').select('thumbnail_object_path').eq('family_id', familyId).in('thumbnail_object_path', paths),
+    ])
+    if (originalReferences.error || thumbnailReferences.error) return response({ error: 'Unable to verify whether incomplete upload files are in use.' }, 500, cors)
+    const referenced = new Set([
+      ...(originalReferences.data ?? []).map((row) => row.object_path),
+      ...(thumbnailReferences.data ?? []).map((row) => row.thumbnail_object_path),
+    ].filter((path): path is string => Boolean(path)))
+    const safePaths = paths.filter((path) => !referenced.has(path))
+    if (safePaths.length) {
+      const { data: removed, error: removeError } = await service.storage.from('family-archive-private').remove(safePaths)
+      if (removeError) return response({ error: 'The incomplete private files could not be removed.' }, 500, cors)
+      const removedPaths = new Set((removed ?? []).map((row) => row.name))
+      if (safePaths.some((path) => !removedPaths.has(path))) return response({ error: 'The server could not confirm removal of every incomplete private file.' }, 500, cors)
+    }
+    return response({ removed_paths: safePaths, retained_paths: paths.filter((path) => referenced.has(path)) }, 200, cors)
+  }
 
   // Resolve through the caller's RLS session. Hidden/sensitive media has no
   // visible metadata row, so service credentials never sign it.
@@ -82,7 +112,7 @@ export async function createFamilyMediaUrlHandler(request: Request): Promise<Res
       if (signError || !signedRows || signedRows.length !== bucketRows.length || signedRows.some((row) => !row.signedUrl)) {
         return response({ error: 'Unable to create temporary media links.' }, 500, cors)
       }
-      bucketRows.forEach((media, index) => { signedUrls[media.id] = clientVisibleSignedUrl(signedRows[index].signedUrl) })
+      bucketRows.forEach((media, index) => { signedUrls[media.id] = clientVisibleSignedUrl(signedRows[index].signedUrl as string) })
     }
   }
   if (body.include_thumbnails) {

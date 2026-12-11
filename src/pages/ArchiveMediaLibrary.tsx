@@ -11,6 +11,23 @@ type MemberRow = { id: string; given_names: string; surname: string; birth_date:
 type MediaRow = { id: string; media_kind: 'photo' | 'video' | 'audio'; title: string; description: string; historical_story: string; object_path: string | null; bucket_id: string; thumbnail_object_path: string | null; external_video_url: string | null; sensitivity: 'general' | 'sensitive' | 'child'; original_filename: string | null; captured_date: string | null; captured_date_text: string | null; captured_date_precision: string; location_id: string | null; album_id: string | null; family_media_people: Array<{ family_member_id: string }>; family_media_events: Array<{ event_id: string }>; family_media_unidentified_people: Array<{ id: string }> }
 
 function displayName(member: MemberRow) { return `${member.given_names} ${member.surname}`.trim() }
+function storageErrorDetail(error: unknown) {
+  const value = error as { message?: string; statusCode?: string | number; code?: string }
+  return [value?.code, value?.statusCode ? `HTTP ${value.statusCode}` : '', value?.message].filter(Boolean).join(' · ') || 'Unknown Storage error'
+}
+function isExistingStorageObject(error: unknown) {
+  const value = error as { message?: string; statusCode?: string | number; code?: string }
+  return String(value?.statusCode) === '409' || ['Duplicate', 'ResourceAlreadyExists'].includes(value?.code ?? '') || /already exists|duplicate/i.test(value?.message ?? '')
+}
+async function cleanupUploadObjects(client: NonNullable<ReturnType<typeof useAuth>['client']>, familyId: string, paths: string[]) {
+  if (!paths.length) return { ok: true, detail: '' }
+  const { data, error } = await client.functions.invoke('create-family-media-url', { body: { action: 'cleanup-upload', family_id: familyId, paths } })
+  const settledPaths = [...(Array.isArray(data?.removed_paths) ? data.removed_paths : []), ...(Array.isArray(data?.retained_paths) ? data.retained_paths : [])]
+  if (error || data?.error || paths.some((path) => !settledPaths.includes(path))) {
+    return { ok: false, detail: error?.message ?? data?.error ?? 'The server could not confirm cleanup.' }
+  }
+  return { ok: true, detail: '' }
+}
 function playbackMimeType(row: MediaRow) {
   const extension = row.original_filename?.split('.').pop()?.toLocaleLowerCase()
   if (row.media_kind === 'audio') {
@@ -176,8 +193,10 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
             input.onProgress(index + 1, input.files.length, file.name)
             const extension = `.${file.name.split('.').pop()?.toLocaleLowerCase() ?? ''}`
             const isVideo = ['.mp4', '.mov'].includes(extension)
-            const allowed = isVideo ? ['.mp4', '.mov'].includes(extension) && (file.type.startsWith('video/') || !file.type) : ['.jpg', '.jpeg', '.png', '.webp'].includes(extension) && file.type.startsWith('image/')
-            if (!allowed) throw new Error(`${file.name}: choose JPEG, PNG, WebP, MP4 or MOV files.`)
+            const photoMimeTypes: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
+            const expectedMimeType = isVideo ? extension === '.mov' ? 'video/quicktime' : 'video/mp4' : photoMimeTypes[extension]
+            const allowed = Boolean(expectedMimeType) && (!file.type || file.type.toLocaleLowerCase() === expectedMimeType || (extension === '.jpg' && file.type.toLocaleLowerCase() === 'image/jpg'))
+            if (!expectedMimeType || !allowed) throw new Error(`${file.name}: choose JPEG, PNG, WebP, MP4 or MOV files with a matching file type.`)
             if (file.size > (isVideo ? 15 : 64) * 1024 * 1024) throw new Error(`${file.name}: ${isVideo ? 'Videos must be 15 MB or smaller.' : 'Files must be 64 MB or smaller.'}`)
             const bytes = new Uint8Array(await file.arrayBuffer())
             const checksum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((value) => value.toString(16).padStart(2, '0')).join('')
@@ -186,15 +205,23 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
             if (duplicateResult.data) { duplicates.push(file.name); continue }
             const thumbnail = isVideo ? await makeLocalVideoThumbnail(file) : await makeImageThumbnail(file)
             const thumbnailBytes = new Uint8Array(await thumbnail.arrayBuffer())
+            if (thumbnail.type !== 'image/jpeg' || !thumbnailBytes.length || thumbnailBytes[0] !== 0xff || thumbnailBytes[1] !== 0xd8) throw new Error(`${file.name}: the browser did not produce a valid JPEG thumbnail.`)
             const thumbnailChecksum = [...new Uint8Array(await crypto.subtle.digest('SHA-256', thumbnailBytes))].map((value) => value.toString(16).padStart(2, '0')).join('')
             const objectPath = `${familyId}/archive/${checksum}${extension}`
             const thumbnailPath = `${familyId}/thumbnails/${thumbnailChecksum}.jpg`
-            let uploadedOriginal = false
-            const result = await client.storage.from('family-archive-private').upload(objectPath, file, { contentType: file.type || (extension === '.mov' ? 'video/quicktime' : extension === '.mp4' ? 'video/mp4' : extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg'), cacheControl: '3600', upsert: false })
-            if (result.error) throw new Error(`Original upload failed for ${file.name}. Check the private Storage limit, administrator access, or whether an earlier upload already created this checksum path.`)
-            uploadedOriginal = true
-            const thumbnailResult = await client.storage.from('family-archive-private').upload(thumbnailPath, thumbnail, { contentType: 'image/jpeg', cacheControl: '3600', upsert: true })
-            if (thumbnailResult.error) { await client.storage.from('family-archive-private').remove([objectPath]); throw new Error(`A private thumbnail could not be uploaded for ${file.name}.`) }
+            const newObjects: string[] = []
+            const thumbnailResult = await client.storage.from('family-archive-private').upload(thumbnailPath, thumbnail, { contentType: 'image/jpeg', cacheControl: '3600', upsert: false })
+            if (thumbnailResult.error) {
+              if (!isExistingStorageObject(thumbnailResult.error)) throw new Error(`Thumbnail upload failed for ${file.name} (${storageErrorDetail(thumbnailResult.error)}). The original was not uploaded.`)
+            } else newObjects.push(thumbnailPath)
+            const originalMimeType = expectedMimeType
+            const originalResult = await client.storage.from('family-archive-private').upload(objectPath, file, { contentType: originalMimeType, cacheControl: '3600', upsert: false })
+            if (originalResult.error) {
+              if (!isExistingStorageObject(originalResult.error)) {
+                const cleanup = await cleanupUploadObjects(client, familyId, newObjects)
+                throw new Error(`Original upload failed for ${file.name} (${storageErrorDetail(originalResult.error)}).${cleanup.ok ? '' : ` The temporary thumbnail could not be removed (${cleanup.detail}); retrying is safe.`}`)
+              }
+            } else newObjects.push(objectPath)
             const mediaId = crypto.randomUUID()
             const title = input.title || file.name.replace(/\.[^.]+$/, '')
             const inserted = await client.from('family_media_references').insert({
@@ -206,17 +233,15 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
               album_id: input.albumId || null, sensitivity: 'sensitive', created_by: user.id,
             }).select('id').single()
             if (inserted.error || !inserted.data) {
-              const paths = [uploadedOriginal ? objectPath : null].filter((value): value is string => Boolean(value))
-              if (paths.length) await client.storage.from('family-archive-private').remove(paths)
-              throw new Error(`The archive rejected metadata for ${file.name}; uploaded private objects were removed.`)
+              const cleanup = await cleanupUploadObjects(client, familyId, newObjects)
+              throw new Error(`The archive rejected metadata for ${file.name} (${inserted.error?.message ?? 'no row returned'}).${cleanup.ok ? ' Newly uploaded private objects were removed.' : ` Cleanup could not be confirmed (${cleanup.detail}); retrying is safe and will reuse matching checksum objects.`}`)
             }
             if (input.personIds.length) {
               const linked = await client.from('family_media_people').insert(input.personIds.map((personId) => ({ family_id: familyId, media_id: mediaId, family_member_id: personId, role: 'depicted' })))
               if (linked.error) {
-                await client.from('family_media_references').delete().eq('family_id', familyId).eq('id', mediaId)
-                const paths = [uploadedOriginal ? objectPath : null].filter((value): value is string => Boolean(value))
-                if (paths.length) await client.storage.from('family-archive-private').remove(paths)
-                throw new Error(`The family member links for ${file.name} could not be saved; the incomplete archive entry was removed.`)
+                const removed = await client.from('family_media_references').delete().eq('family_id', familyId).eq('id', mediaId).select('id')
+                const cleanup = await cleanupUploadObjects(client, familyId, newObjects)
+                throw new Error(`The family member links for ${file.name} could not be saved (${linked.error.message}).${removed.error || !removed.data?.length ? ' Review the media entry before retrying.' : cleanup.ok ? ' The incomplete media entry and newly uploaded private objects were removed.' : ` The media row was removed, but file cleanup could not be confirmed (${cleanup.detail}); retrying is safe.`}`)
               }
             }
             invalidatePrivateSessionCache()
