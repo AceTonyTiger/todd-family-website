@@ -387,7 +387,7 @@ export function FamilyArchive({ view, onNavigate, selectedPersonId, onPersonSele
   }
   async function importFile(file?: File) {
     if (!file) return
-    if (!isLoopbackImport()) { setError('For privacy, family GEDCOM files are only available in the loopback-only local archive environment. Nothing was read or sent. Start it with npm run dev:local-archive.'); return }
+    if (!isLoopbackImport()) { setError('GEDCOM file import is unavailable from this website. No file was read or sent.'); return }
     setError(''); setStatus(''); setPreview(null); setFilename(file.name); setGedcomText(''); setStagedImport(null); setDuplicateResolutions({}); setImportConfirmed(false)
     if (file.name.toLocaleLowerCase() !== 'todd family tree.ged') { setError('Only the configured Ancestry family tree file is active. Other GEDCOM originals remain archived and are not imported.'); return }
     if (file.size > 10 * 1024 * 1024) { setError('For safety, preview files are limited to 10 MB.'); return }
