@@ -118,14 +118,14 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
         reviews: (reviewResult.data ?? []).map((review: any) => ({ id: review.id, tag: review.tag_text, type: review.tag_kind, candidates: review.candidate_family_member_ids?.length ?? 0, candidateIds: review.candidate_family_member_ids ?? [], mediaId: review.media_id, status: review.review_status, matchedPersonId: review.matched_family_member_id })),
         canEdit: isAdmin,
         onSync: async () => {
-          if (!client) throw new Error('The local archive session is unavailable.')
+          if (!client) throw new Error('Your archive session is unavailable. Please sign in and try again.')
           const result = await syncLocalFamilyArchive(client)
           invalidatePrivateSessionCache()
           await load()
           return result
         },
         onSyncVideos: async () => {
-          if (!client) throw new Error('The local archive session is unavailable.')
+          if (!client) throw new Error('Your archive session is unavailable. Please sign in and try again.')
           const result = await syncLocalVideos(client)
           invalidatePrivateSessionCache()
           await load()
@@ -269,7 +269,7 @@ export function ArchiveMediaLibrary({ initialType = 'all', initialMediaId = '', 
           if (patch.externalVideoUrl !== undefined) update.external_video_url = safeExternalLink
           if (patch.sensitivity !== undefined) update.sensitivity = patch.sensitivity
           const { error: saveError } = await client.from('family_media_references').update(update).eq('family_id', familyId).eq('id', id)
-          if (saveError) throw new Error('The metadata change was rejected by the local archive policy.')
+          if (saveError) throw new Error('The metadata change was rejected by the current access policy.')
         },
         onTogglePerson: async (mediaId, personId, selected) => {
           const query = client.from('family_media_people')

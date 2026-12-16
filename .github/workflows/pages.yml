@@ -36,9 +36,11 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          GEOAPIFY_API_KEY: ${{ secrets.GEOAPIFY_API_KEY }}
         run: |
           test -n "$VITE_SUPABASE_URL" || { echo 'Missing repository variable VITE_SUPABASE_URL'; exit 1; }
           test -n "$VITE_SUPABASE_PUBLISHABLE_KEY" || { echo 'Missing repository variable VITE_SUPABASE_PUBLISHABLE_KEY'; exit 1; }
+          test -n "$GEOAPIFY_API_KEY" || { echo 'Missing GitHub Actions secret GEOAPIFY_API_KEY in the github-pages environment'; exit 1; }
       - name: Verify local-only source files are not tracked
         run: |
           if git ls-files | grep -E '^(scripts/|docs/|AGENTS\.md$|supabase/config\.toml$|\.env\.local)'; then
@@ -58,6 +60,20 @@ jobs:
             echo 'The Pages artifact contains a local-only endpoint or secret marker.'
             exit 1
           fi
+      - name: Verify address search key reached the Pages artifact
+        env:
+          GEOAPIFY_API_KEY: ${{ secrets.GEOAPIFY_API_KEY }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync, readdirSync } from "node:fs";
+            const key = process.env.GEOAPIFY_API_KEY;
+            const files = readdirSync("dist/assets").filter((name) => name.endsWith(".js"));
+            if (!key || !files.some((name) => readFileSync(`dist/assets/${name}`, "utf8").includes(key))) {
+              console.error("Geoapify configuration was not included in the Pages artifact.");
+              process.exit(1);
+            }
+            console.log("Geoapify configuration is present in the Pages artifact.");
+          '
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

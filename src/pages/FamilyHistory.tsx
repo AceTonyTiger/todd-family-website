@@ -219,7 +219,7 @@ export function FamilyHistory({ onHome, onPersonSelect, editorOnly = false }: { 
       })
       setMessage('Family history saved and verified.')
     } catch {
-      setError('Family history could not be saved. Your text is still in the editor; check the local connection and try again.')
+      setError('Family history could not be saved. Your text is still in the editor; check your connection and try again.')
     }
     setBusy(false)
   }

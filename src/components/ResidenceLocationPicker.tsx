@@ -58,12 +58,12 @@ const safeCoordinates = (latitude?: number, longitude?: number) => {
   return { latitude: Number(latitude).toFixed(6), longitude: Number(longitude).toFixed(6) }
 }
 
-function formatResult(result: GeoapifyResult, index: number): Suggestion | null {
+export function formatResidenceSuggestion(result: GeoapifyResult, index: number): Suggestion | null {
   const coordinates = safeCoordinates(result.lat, result.lon)
   if (!coordinates) return null
   const locality = result.city || result.town || result.village || result.suburb || ''
-  const label = locality || result.name || result.address_line1 || result.formatted || ''
-  if (!label) return null
+  const label = locality
+  if (!label && !result.formatted && !result.postcode && !result.address_line1) return null
   const resultType = (result.result_type ?? '').toLowerCase()
   const mapZoom = ['building', 'amenity'].includes(resultType) || result.housenumber ? 16 : result.street ? 14 : result.postcode ? 12 : 10
   const formattedAddress = result.formatted || [result.address_line1, result.address_line2].filter(Boolean).join(', ')
@@ -86,7 +86,7 @@ function formatResult(result: GeoapifyResult, index: number): Suggestion | null 
 }
 
 function readableRequestError(status: number) {
-  if (status === 401 || status === 403) return 'Geoapify rejected the local API key. Check its value and allowed website origins in Geoapify.'
+  if (status === 401 || status === 403) return 'Geoapify rejected the address search key. Check its value and allowed website origins in Geoapify.'
   if (status === 429) return 'Geoapify’s free request limit was reached. Try again later.'
   if (status >= 500) return 'Geoapify address search is temporarily unavailable. Try again shortly.'
   return 'Address suggestions could not be loaded. Check the search and try again.'
@@ -115,18 +115,19 @@ export function ResidenceLocationPicker({
   const [loading, setLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [open, setOpen] = useState(false)
+  const [searchText, setSearchText] = useState(value.label)
   const cache = useRef(new Map<string, Suggestion[]>())
   const resultsId = `${id}-suggestions`
   const existingMatches = useMemo(() => {
-    const query = value.label.trim().toLocaleLowerCase()
+    const query = searchText.trim().toLocaleLowerCase()
     if (query.length < 2) return []
     return existing.filter((place) => [place.label, place.formattedAddress, place.postcode, place.region, place.country].filter(Boolean).join(' ').toLocaleLowerCase().includes(query)).slice(0, 5)
-  }, [existing, value.label])
+  }, [existing, searchText])
 
   useEffect(() => {
-    const query = value.label.trim()
+    const query = searchText.trim()
     if (query.length < 2 || query.length > 160) { setSuggestions([]); setLoading(false); setSearchError(query.length > 160 ? 'Search is limited to 160 characters.' : ''); return }
-    if (!geocoderKey) { setSuggestions([]); setLoading(false); setSearchError('Geoapify key is not configured in the local archive environment.'); return }
+    if (!geocoderKey) { setSuggestions([]); setLoading(false); setSearchError('Address search is not configured. Please contact the site administrator.'); return }
     const cacheKey = query.toLocaleLowerCase()
     const cached = cache.current.get(cacheKey)
     if (cached) { setSuggestions(cached); setSearchError(''); setLoading(false); return }
@@ -143,28 +144,28 @@ export function ResidenceLocationPicker({
         const response = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } })
         if (!response.ok) { setSuggestions([]); setSearchError(readableRequestError(response.status)); return }
         const payload = await response.json() as { results?: GeoapifyResult[] }
-        const next = (payload.results ?? []).map(formatResult).filter((item): item is Suggestion => Boolean(item))
+        const next = (payload.results ?? []).map(formatResidenceSuggestion).filter((item): item is Suggestion => Boolean(item))
         cache.current.set(cacheKey, next)
         setSuggestions(next); setSearchError(next.length ? '' : 'No matching address or place was found.')
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return
-        setSuggestions([]); setSearchError('Geoapify could not be reached. Check the local connection and API key origin restrictions.')
+        setSuggestions([]); setSearchError('Geoapify could not be reached. Check the connection and API key origin restrictions.')
       } finally { if (!controller.signal.aborted) setLoading(false) }
     }, 350)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [value.label])
+  }, [searchText])
 
   const chooseExisting = (place: ExistingResidence) => {
-    onChange({ ...place })
+    onChange({ ...place }); setSearchText(place.label)
     onExistingSelect?.(place.id); setOpen(false); setSearchError('')
   }
   const chooseSuggestion = (suggestion: Suggestion) => {
-    onChange(suggestion.draft); onExistingSelect?.(''); onSuggestionSelect?.(); setOpen(false); setSearchError('')
+    onChange(suggestion.draft); setSearchText(suggestion.draft.label || suggestion.draft.formattedAddress || suggestion.draft.postcode); onExistingSelect?.(''); onSuggestionSelect?.(); setOpen(false); setSearchError('')
   }
 
   return <div className="residence-place-fields">
     <label className="residence-place-query" htmlFor={id}>Search address, street, town, city or postcode
-      <input id={id} type="search" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={open && (suggestions.length > 0 || existingMatches.length > 0)} aria-controls={resultsId} value={value.label} onFocus={() => setOpen(true)} onChange={(event) => { onExistingSelect?.(''); onChange({ ...emptyResidenceDraft, addressDisplayMode: value.addressDisplayMode, label: event.target.value }); setOpen(true) }} placeholder="Type an address, town or postcode" />
+      <input id={id} type="search" autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={open && (suggestions.length > 0 || existingMatches.length > 0)} aria-controls={resultsId} value={searchText} onFocus={() => setOpen(true)} onChange={(event) => { onExistingSelect?.(''); setSearchText(event.target.value); onChange({ ...emptyResidenceDraft, addressDisplayMode: value.addressDisplayMode }); setOpen(true) }} placeholder="Type an address, town or postcode" />
     </label>
     {open && (loading || suggestions.length > 0 || existingMatches.length > 0 || searchError) && <div className="residence-suggestions" id={resultsId} role="listbox" aria-label="Address suggestions">
       {loading && <p role="status">Searching worldwide addresses…</p>}
@@ -173,7 +174,7 @@ export function ResidenceLocationPicker({
       {!loading && searchError && <p role="status">{searchError}</p>}
       {(suggestions.length > 0 || existingMatches.length > 0) && <small className="residence-attribution">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Geoapify</a> · © OpenStreetMap contributors</small>}
     </div>}
-    <div className="residence-place-fields-row"><label>Town or city<input disabled={lockSelectedExistingDetails} value={value.label} onChange={(event) => onChange({ ...value, label: event.target.value })} placeholder="Filled from suggestion" /></label><label>Postcode<input disabled={lockSelectedExistingDetails} value={value.postcode} onChange={(event) => onChange({ ...value, postcode: event.target.value })} placeholder="Filled from suggestion" /></label><label>Region<input disabled={lockSelectedExistingDetails} value={value.region} onChange={(event) => onChange({ ...value, region: event.target.value })} placeholder="State, province or region" /></label><label>Country<input disabled={lockSelectedExistingDetails} value={value.country} onChange={(event) => onChange({ ...value, country: event.target.value })} placeholder="Filled from suggestion" /></label></div>
+    <div className="residence-place-fields-row"><label>Town or city<input disabled={lockSelectedExistingDetails} value={value.label} onChange={(event) => { onChange({ ...value, label: event.target.value }); setSearchText(event.target.value) }} placeholder="Filled from suggestion" /></label><label>Postcode<input disabled={lockSelectedExistingDetails} value={value.postcode} onChange={(event) => onChange({ ...value, postcode: event.target.value })} placeholder="Filled from suggestion" /></label><label>Region<input disabled={lockSelectedExistingDetails} value={value.region} onChange={(event) => onChange({ ...value, region: event.target.value })} placeholder="State, province or region" /></label><label>Country<input disabled={lockSelectedExistingDetails} value={value.country} onChange={(event) => onChange({ ...value, country: event.target.value })} placeholder="Filled from suggestion" /></label></div>
     {(value.formattedAddress || value.addressLine1 || value.street) && <p className="residence-address-detail"><strong>Selected address</strong><span>{value.formattedAddress || [value.addressLine1, value.addressLine2].filter(Boolean).join(', ')}</span></p>}
     <label className="residence-address-visibility">Display to family members<select disabled={lockSelectedExistingDetails} value={value.addressDisplayMode} onChange={(event) => onChange({ ...value, addressDisplayMode: event.target.value as AddressDisplayMode })}><option value="town_country">Town and country (recommended)</option><option value="full_address" disabled={!value.formattedAddress}>Full address</option></select></label>
     <p className="residence-place-note">Address text is sent to Geoapify for search. Family names and profile records are not sent. Full address display is opt-in; family map coordinates stay approximate.</p>
